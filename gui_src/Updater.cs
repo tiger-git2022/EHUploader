@@ -31,6 +31,9 @@ public sealed class UpdateInfo
 public static class Updater
 {
 	public const string Repo = "tiger-git2022/EHUploader";
+	const string ProxyHost = "gh.19890704.xyz";
+	const string ProxyOrigin = "https://" + ProxyHost;
+	const string ProxyGithubPrefix = ProxyOrigin + "/github/";
 	public const string ReleasesUrl = "https://github.com/" + Repo + "/releases/latest";
 	const string AppName = "EHUploader";
 
@@ -56,19 +59,34 @@ public static class Updater
 	/// 每个 IP 每小时 60 次的额度。
 	/// </summary>
 	public const string ManifestUrl = ReleasesUrl + "/download/update.json";
+	const string ProxyManifestUrl = ProxyGithubPrefix + Repo + "/releases/latest/download/update.json";
+	const string ProxyApiUrl = ProxyOrigin + "/api/repos/" + Repo + "/releases/latest";
+	const string DirectApiUrl = "https://api.github.com/repos/" + Repo + "/releases/latest";
 
-	/// <summary>先读 update.json；读不到（比如旧版本发布时还没有这个文件）再问 GitHub 接口。</summary>
-	static async Task<string> LatestReleaseJsonAsync()
+	/// <summary>优先走自定义反代，失败回退 GitHub；两者均先读 update.json 再回退 API。</summary>
+	static async Task<(string Json, bool UsedProxy)> LatestReleaseJsonAsync()
 	{
 		try
 		{
-			return await Http.GetStringAsync(ManifestUrl).ConfigureAwait(false);
+			return (await FetchManifestOrApiAsync(ProxyManifestUrl, ProxyApiUrl).ConfigureAwait(false), true);
+		}
+		catch (Exception)
+		{
+			return (await FetchManifestOrApiAsync(ManifestUrl, DirectApiUrl).ConfigureAwait(false), false);
+		}
+	}
+
+	static async Task<string> FetchManifestOrApiAsync(string manifestUrl, string apiUrl)
+	{
+		try
+		{
+			return await Http.GetStringAsync(manifestUrl).ConfigureAwait(false);
 		}
 		catch (Exception manifestError) when (manifestError is HttpRequestException || manifestError is TaskCanceledException)
 		{
 			try
 			{
-				return await Http.GetStringAsync("https://api.github.com/repos/" + Repo + "/releases/latest").ConfigureAwait(false);
+				return await Http.GetStringAsync(apiUrl).ConfigureAwait(false);
 			}
 			catch (HttpRequestException apiError)
 			{
@@ -80,7 +98,7 @@ public static class Updater
 	/// <summary>有比当前新的版本就返回它，否则返回 null。</summary>
 	public static async Task<UpdateInfo> CheckAsync()
 	{
-		string json = await LatestReleaseJsonAsync().ConfigureAwait(false);
+		var (json, usedProxy) = await LatestReleaseJsonAsync().ConfigureAwait(false);
 		var r = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 }.Deserialize<Dictionary<string, object>>(json);
 		string tag = Str(r, "tag_name") ?? "";
 		int[] latest = Parse(tag);
@@ -95,7 +113,10 @@ public static class Updater
 			{
 				if (IsAsset(Str(a, "name") ?? ""))
 				{
-					info.ZipUrl = Str(a, "browser_download_url");
+					string rawUrl = Str(a, "browser_download_url");
+					info.ZipUrl = usedProxy && rawUrl != null && rawUrl.StartsWith("https://github.com/", StringComparison.OrdinalIgnoreCase)
+						? ProxyGithubPrefix + rawUrl.Substring("https://github.com/".Length)
+						: rawUrl;
 					string digest = Str(a, "digest") ?? "";
 					info.Sha256 = digest.StartsWith("sha256:", StringComparison.Ordinal) ? digest.Substring(7).ToLowerInvariant() : null;
 					break;
@@ -113,7 +134,9 @@ public static class Updater
 			throw new InvalidDataException("这个版本没有可下载的安装包");
 		}
 		var uri = new Uri(info.ZipUrl);
-		if (uri.Scheme != "https" || uri.Host != "github.com" || !uri.AbsolutePath.StartsWith("/" + Repo + "/releases/download/", StringComparison.OrdinalIgnoreCase))
+		bool directRepo = uri.Host == "github.com" && uri.AbsolutePath.StartsWith("/" + Repo + "/releases/download/", StringComparison.OrdinalIgnoreCase);
+		bool proxyRepo = uri.Host == ProxyHost && uri.AbsolutePath.StartsWith("/github/" + Repo + "/releases/download/", StringComparison.OrdinalIgnoreCase);
+		if (uri.Scheme != "https" || (!directRepo && !proxyRepo))
 		{
 			throw new InvalidDataException("下载地址不属于项目仓库");
 		}
@@ -123,24 +146,15 @@ public static class Updater
 		}
 		string work = WorkDir(info.Version);
 		string zip = Path.Combine(work, "update.zip");
-		using (HttpResponseMessage response = await Http.GetAsync(info.ZipUrl, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false))
+		try
 		{
-			response.EnsureSuccessStatusCode();
-			long total = response.Content.Headers.ContentLength ?? -1;
-			using Stream input = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
-			using FileStream output = File.Create(zip);
-			var buffer = new byte[81920];
-			long read = 0;
-			int n;
-			while ((n = await input.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
-			{
-				await output.WriteAsync(buffer, 0, n).ConfigureAwait(false);
-				read += n;
-				if (total > 0)
-				{
-					progress?.Report((int)(read * 100 / total));
-				}
-			}
+			await DownloadFileAsync(info.ZipUrl, zip, progress).ConfigureAwait(false);
+		}
+		catch (Exception) when (proxyRepo)
+		{
+			if (File.Exists(zip)) File.Delete(zip);
+			string directUrl = "https://github.com/" + info.ZipUrl.Substring(ProxyGithubPrefix.Length);
+			await DownloadFileAsync(directUrl, zip, progress).ConfigureAwait(false);
 		}
 		string actual;
 		using (var sha = SHA256.Create())
@@ -154,6 +168,27 @@ public static class Updater
 			throw new InvalidDataException("SHA-256 校验失败，下载的文件可能不完整");
 		}
 		return zip;
+	}
+
+	static async Task DownloadFileAsync(string url, string target, IProgress<int> progress)
+	{
+		using HttpResponseMessage response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+		response.EnsureSuccessStatusCode();
+		long total = response.Content.Headers.ContentLength ?? -1;
+		using Stream input = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+		using FileStream output = File.Create(target);
+		var buffer = new byte[81920];
+		long read = 0;
+		int n;
+		while ((n = await input.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
+		{
+			await output.WriteAsync(buffer, 0, n).ConfigureAwait(false);
+			read += n;
+			if (total > 0)
+			{
+				progress?.Report((int)(read * 100 / total));
+			}
+		}
 	}
 
 	/// <summary>程序文件夹能不能写（放在 Program Files 里时不能自动更新）。</summary>
