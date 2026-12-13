@@ -7,8 +7,10 @@ using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
@@ -34,8 +36,19 @@ public static class Updater
 	const string ProxyHost = "gh.19890704.xyz";
 	const string ProxyOrigin = "https://" + ProxyHost;
 	const string ProxyGithubPrefix = ProxyOrigin + "/github/";
+	const int SlowWindowMs = 5000;
+	const int SlowGraceMs = 8000;
+	const int SlowMinWindowMs = 4500;
+	const long MinProxySpeedBytesPerSec = 200L * 1024;
+	static readonly TimeSpan DirectStallTimeout = TimeSpan.FromSeconds(10);
+	static readonly TimeSpan ProxyHeadersTimeout = TimeSpan.FromSeconds(10);
 	public const string ReleasesUrl = "https://github.com/" + Repo + "/releases/latest";
 	const string AppName = "EHUploader";
+
+	sealed class ProxySlowException : Exception
+	{
+		public ProxySlowException(string message) : base(message) { }
+	}
 
 	static bool IsAsset(string name) => name.StartsWith("EHUploader-", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
 
@@ -127,7 +140,7 @@ public static class Updater
 	}
 
 	/// <summary>下载并校验 zip，返回本地路径。</summary>
-	public static async Task<string> DownloadAsync(UpdateInfo info, IProgress<int> progress)
+	public static async Task<string> DownloadAsync(UpdateInfo info, IProgress<int> progress, CancellationToken cancellationToken = default)
 	{
 		if (info.ZipUrl == null)
 		{
@@ -146,16 +159,7 @@ public static class Updater
 		}
 		string work = WorkDir(info.Version);
 		string zip = Path.Combine(work, "update.zip");
-		try
-		{
-			await DownloadFileAsync(info.ZipUrl, zip, progress).ConfigureAwait(false);
-		}
-		catch (Exception) when (proxyRepo)
-		{
-			if (File.Exists(zip)) File.Delete(zip);
-			string directUrl = "https://github.com/" + info.ZipUrl.Substring(ProxyGithubPrefix.Length);
-			await DownloadFileAsync(directUrl, zip, progress).ConfigureAwait(false);
-		}
+		await DownloadWithFallbackAsync(info.ZipUrl, zip, progress, cancellationToken).ConfigureAwait(false);
 		string actual;
 		using (var sha = SHA256.Create())
 		using (FileStream file = File.OpenRead(zip))
@@ -170,24 +174,265 @@ public static class Updater
 		return zip;
 	}
 
-	static async Task DownloadFileAsync(string url, string target, IProgress<int> progress)
+	static string DirectGitHubUrl(string url) =>
+		url != null && url.StartsWith(ProxyGithubPrefix, StringComparison.OrdinalIgnoreCase)
+			? "https://github.com/" + url.Substring(ProxyGithubPrefix.Length)
+			: null;
+
+	static async Task DownloadWithFallbackAsync(string url, string target, IProgress<int> progress, CancellationToken cancellationToken)
 	{
-		using HttpResponseMessage response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
-		response.EnsureSuccessStatusCode();
-		long total = response.Content.Headers.ContentLength ?? -1;
-		using Stream input = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
-		using FileStream output = File.Create(target);
-		var buffer = new byte[81920];
-		long read = 0;
-		int n;
-		while ((n = await input.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
+		string directUrl = DirectGitHubUrl(url);
+		if (File.Exists(target)) File.Delete(target);
+		if (directUrl == null)
 		{
-			await output.WriteAsync(buffer, 0, n).ConfigureAwait(false);
-			read += n;
-			if (total > 0)
+			await DownloadFileAsync(url, target, progress, resume: false, monitorSpeed: false, stallTimeout: null, cancellationToken).ConfigureAwait(false);
+			return;
+		}
+
+		try
+		{
+			await DownloadFileAsync(url, target, progress, resume: false, monitorSpeed: true, stallTimeout: null, cancellationToken).ConfigureAwait(false);
+		}
+		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+		{
+			throw;
+		}
+		catch (ProxySlowException)
+		{
+			try
 			{
-				progress?.Report((int)(read * 100 / total));
+				await DownloadFileAsync(directUrl, target, progress, resume: true, monitorSpeed: false, stallTimeout: DirectStallTimeout, cancellationToken).ConfigureAwait(false);
+				return;
 			}
+			catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+			{
+				throw;
+			}
+			catch (Exception)
+			{
+				await DownloadFileAsync(url, target, progress, resume: true, monitorSpeed: false, stallTimeout: null, cancellationToken).ConfigureAwait(false);
+			}
+		}
+		catch (Exception)
+		{
+			if (File.Exists(target)) File.Delete(target);
+			await DownloadFileAsync(directUrl, target, progress, resume: false, monitorSpeed: false, stallTimeout: null, cancellationToken).ConfigureAwait(false);
+		}
+	}
+
+	static async Task DownloadFileAsync(
+		string url,
+		string target,
+		IProgress<int> progress,
+		bool resume,
+		bool monitorSpeed,
+		TimeSpan? stallTimeout,
+		CancellationToken cancellationToken)
+	{
+		long existing = resume && File.Exists(target) ? new FileInfo(target).Length : 0;
+		using var request = new HttpRequestMessage(HttpMethod.Get, url);
+		if (existing > 0)
+		{
+			request.Headers.Range = new RangeHeaderValue(existing, null);
+		}
+
+		TimeSpan? headersTimeout = stallTimeout ?? (monitorSpeed ? ProxyHeadersTimeout : (TimeSpan?)null);
+		HttpResponseMessage response = null;
+		Stream input = null;
+
+		using (var headersCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+		{
+			if (headersTimeout.HasValue)
+			{
+				headersCts.CancelAfter(headersTimeout.Value);
+			}
+			try
+			{
+				response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, headersCts.Token).ConfigureAwait(false);
+			}
+			catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && headersCts.IsCancellationRequested)
+			{
+				if (monitorSpeed)
+				{
+					throw new ProxySlowException("反代首包响应超时");
+				}
+				throw new TimeoutException("直连 GitHub 首包响应超时");
+			}
+		}
+
+		bool retryWithoutRange = false;
+		try
+		{
+			if (existing > 0 && response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
+			{
+				long? rangeLength = response.Content.Headers.ContentRange?.Length;
+				if (rangeLength.HasValue && rangeLength.Value == existing)
+				{
+					progress?.Report(100);
+					return;
+				}
+				retryWithoutRange = true;
+			}
+
+			if (!retryWithoutRange)
+			{
+				response.EnsureSuccessStatusCode();
+
+				ContentRangeHeaderValue contentRange = response.Content.Headers.ContentRange;
+				bool append = existing > 0
+					&& response.StatusCode == HttpStatusCode.PartialContent
+					&& (contentRange == null || !contentRange.From.HasValue || contentRange.From.Value == existing);
+				if (existing > 0 && response.StatusCode == HttpStatusCode.PartialContent && !append)
+				{
+					throw new IOException("服务端返回的 Content-Range 起始偏移不匹配");
+				}
+
+				long read = append ? existing : 0;
+				long total = append
+					? (contentRange?.Length ?? (response.Content.Headers.ContentLength.HasValue ? existing + response.Content.Headers.ContentLength.Value : -1))
+					: (response.Content.Headers.ContentLength ?? -1);
+
+				input = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+				var sw = Stopwatch.StartNew();
+				long sessionBytes = 0;
+				int slowTriggered = 0;
+				bool stallTriggered = false;
+
+				using var abortCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+				using var abortReg = abortCts.Token.Register(() =>
+				{
+					try { input?.Dispose(); } catch { }
+					try { response?.Dispose(); } catch { }
+				});
+
+				Timer speedTimer = null;
+				var samples = new List<(long Ms, long Bytes)> { (0, 0) };
+				bool timerStopped = false;
+				try
+				{
+					if (monitorSpeed)
+					{
+						speedTimer = new Timer(_ =>
+						{
+							lock (samples)
+							{
+								if (timerStopped || Volatile.Read(ref slowTriggered) != 0) return;
+								long elapsedMs = sw.ElapsedMilliseconds;
+								long nowBytes = Interlocked.Read(ref sessionBytes);
+								samples.Add((elapsedMs, nowBytes));
+								while (samples.Count >= 2 && elapsedMs - samples[1].Ms >= SlowWindowMs)
+								{
+									samples.RemoveAt(0);
+								}
+								long dtMs = elapsedMs - samples[0].Ms;
+								if (elapsedMs >= SlowGraceMs && dtMs >= SlowMinWindowMs)
+								{
+									double speed = (nowBytes - samples[0].Bytes) * 1000.0 / dtMs;
+									if (speed < MinProxySpeedBytesPerSec)
+									{
+										Interlocked.Exchange(ref slowTriggered, 1);
+										try { abortCts.Cancel(); } catch (ObjectDisposedException) { }
+									}
+								}
+							}
+						}, null, 1000, 1000);
+					}
+
+					long lastResetMs = -1000;
+					if (stallTimeout.HasValue)
+					{
+						abortCts.CancelAfter(stallTimeout.Value);
+						lastResetMs = 0;
+					}
+
+					if (total > 0 && read > 0)
+					{
+						progress?.Report((int)Math.Min(100, read * 100 / total));
+					}
+
+					using (var output = new FileStream(target, append ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+					{
+						var buffer = new byte[81920];
+						int n;
+						while (true)
+						{
+							cancellationToken.ThrowIfCancellationRequested();
+							if (Volatile.Read(ref slowTriggered) != 0)
+							{
+								throw new ProxySlowException("反代下载持续低速");
+							}
+
+							try
+							{
+								n = await input.ReadAsync(buffer, 0, buffer.Length, abortCts.Token).ConfigureAwait(false);
+							}
+							catch (Exception) when (cancellationToken.IsCancellationRequested)
+							{
+								throw new OperationCanceledException(cancellationToken);
+							}
+							catch (Exception) when (Volatile.Read(ref slowTriggered) != 0)
+							{
+								throw new ProxySlowException("反代下载持续低速");
+							}
+							catch (Exception) when (stallTimeout.HasValue && abortCts.IsCancellationRequested)
+							{
+								stallTriggered = true;
+								throw new TimeoutException("下载停滞超时");
+							}
+
+							if (n <= 0) break;
+
+							await output.WriteAsync(buffer, 0, n).ConfigureAwait(false);
+							read += n;
+							Interlocked.Add(ref sessionBytes, n);
+
+							if (stallTimeout.HasValue)
+							{
+								long nowMs = sw.ElapsedMilliseconds;
+								if (nowMs - lastResetMs >= 500)
+								{
+									try { abortCts.CancelAfter(stallTimeout.Value); } catch (ObjectDisposedException) { }
+									lastResetMs = nowMs;
+								}
+							}
+
+							if (total > 0)
+							{
+								progress?.Report((int)Math.Min(100, read * 100 / total));
+							}
+						}
+					}
+
+					if (Volatile.Read(ref slowTriggered) != 0 && (total <= 0 || read < total))
+					{
+						throw new ProxySlowException("反代下载持续低速");
+					}
+					if (stallTriggered && (total <= 0 || read < total))
+					{
+						throw new TimeoutException("下载停滞超时");
+					}
+					if (total > 0 && read < total)
+					{
+						throw new IOException("下载连接提前中断");
+					}
+				}
+				finally
+				{
+					lock (samples) { timerStopped = true; }
+					speedTimer?.Dispose();
+				}
+			}
+		}
+		finally
+		{
+			try { input?.Dispose(); } catch { }
+			try { response?.Dispose(); } catch { }
+		}
+
+		if (retryWithoutRange)
+		{
+			if (File.Exists(target)) File.Delete(target);
+			await DownloadFileAsync(url, target, progress, resume: false, monitorSpeed: monitorSpeed, stallTimeout: stallTimeout, cancellationToken: cancellationToken).ConfigureAwait(false);
 		}
 	}
 
