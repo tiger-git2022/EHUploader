@@ -203,10 +203,10 @@ def is_item_dir(p: Path) -> bool:
 
 
 def other_cbz(p: Path) -> Path | None:
-    """从别的站（比如紳士漫畫）下载的作品文件夹：里面只有一个 cbz，旁边有和 cbz 同名的翻译工作目录。"""
+    """从别的站（比如紳士漫畫、Mihon 其他书源）下载的作品文件夹：里面只有一个主 cbz（忽略 .original.cbz / .orig.cbz 原版备份），旁边有和 cbz 同名的翻译工作目录。"""
     if re.match(r"^\d+-", p.name) or not p.is_dir():
         return None
-    cbzs = list(p.glob("*.cbz"))
+    cbzs = [x for x in p.glob("*.cbz") if not x.name.lower().endswith((".original.cbz", ".orig.cbz"))]
     return cbzs[0] if len(cbzs) == 1 and (p.parent / cbzs[0].stem).is_dir() else None
 
 
@@ -342,8 +342,11 @@ def find_items(paths: list[str]) -> list[Item]:
             with zipfile.ZipFile(cbz) as z:
                 info = next((n for n in z.namelist() if n.lower().endswith("comicinfo.xml")), None)
                 text = z.read(info).decode("utf-8", "replace") if info else ""
+            if not text and (d / "ComicInfo.xml").exists():
+                text = (d / "ComicInfo.xml").read_text(encoding="utf-8", errors="replace")
             t = re.search(r"<Series>(.*?)</Series>", text, re.S)
-            title = html.unescape(t.group(1)).strip() if t else d.name
+            fallback_title = re.sub(r"^-\d+-", "", d.name).strip() or d.name
+            title = html.unescape(t.group(1)).strip() if t and html.unescape(t.group(1)).strip() else fallback_title
             src = find_source(d, title)
             if src:
                 items.append(Item(src[0], src[1], d, cbz, d.parent / cbz.stem / "manga_translator_work" / "result", src[2]))
