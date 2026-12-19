@@ -57,6 +57,13 @@ TMP_CROP = re.compile(r"^tmp-\d+-r\d+\.\w+$", re.I)   # 翻译工具修图时留
 SKIP_DIRS = {"已上传", "老文件", "att-mz", "tests", "pipeline_backups"}
 SPECIAL_RATIO = 0.4
 BAD_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+GID_RE = re.compile(r"-?\d+")
+WORK_DIR_RE = re.compile(r"^(-?\d+)-")
+
+
+def is_gid(s: str) -> bool:
+    """合法的作品编号：E-Hentai 正数 gid，或绅士漫画/合集拆章的负数 gid。"""
+    return bool(GID_RE.fullmatch(s))
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 LOG_DIR.mkdir(exist_ok=True)
@@ -284,12 +291,13 @@ class Bridge:
         rows = []
         if self.root.is_dir():
             for d in self.root.iterdir():
-                if not d.is_dir() or d.name.startswith((".", "_")) or d.name in SKIP_DIRS or d.name.isdigit():
+                if not d.is_dir() or d.name.startswith((".", "_")) or d.name in SKIP_DIRS or is_gid(d.name):
                     continue
-                works = [w for w in d.iterdir() if w.is_dir() and re.match(r"^\d+-", w.name)]
+                works = [w for w in d.iterdir() if w.is_dir() and WORK_DIR_RE.match(w.name)]
                 untranslated = 0
                 for w in works:
-                    res = d / w.name.split("-", 1)[0] / "manga_translator_work" / "result"
+                    gid_part = WORK_DIR_RE.match(w.name).group(1)
+                    res = d / gid_part / "manga_translator_work" / "result"
                     if not res.is_dir() or not any(res.iterdir()):
                         untranslated += 1
                 rows.append({"name": d.name, "count": len(works), "untranslated": untranslated,
@@ -669,13 +677,13 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "folders"]:
             return self.send_json(b.folders())
         if parts == ["api", "items"] and method == "GET":
-            gids = [g for g in q.get("gids", "").split(",") if g.isdigit()]
+            gids = [g for g in q.get("gids", "").split(",") if is_gid(g)]
             rows = []
             for g in gids:
                 it = b.state.item(g)
                 rows.append(b.view(it) if it else {"gid": int(g), "state": "gone"})
             return self.send_json({"items": rows})
-        if len(parts) < 3 or parts[:2] != ["api", "items"] or not parts[2].isdigit():
+        if len(parts) < 3 or parts[:2] != ["api", "items"] or not is_gid(parts[2]):
             return self.fail(404, "没有这个接口")
         gid = parts[2]
         rest = parts[3:]
@@ -683,7 +691,7 @@ class Handler(BaseHTTPRequestHandler):
             name = rest[1]
             if name not in (f"{gid}.cbz", "ComicInfo.xml"):
                 return self.fail(400, "只收 cbz 和 ComicInfo.xml")
-            folder, dirname = safe_name(q["folder"]), safe_name(q["dir"])
+            folder, dirname = safe_name(q["folder"]), safe_name(q.get("dir") or gid)
             if not dirname.startswith(f"{gid}-"):
                 dirname = safe_name(f"{gid}-{dirname}")
             if (b.state.item(gid) or {}).get("state") in ("extracting", "ocr", "rendering", "packing"):
