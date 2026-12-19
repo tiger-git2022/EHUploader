@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
@@ -124,6 +125,7 @@ public partial class MainWindow
 	private static readonly Dictionary<long, DateTime> TabletCoverMissed = new Dictionary<long, DateTime>();
 	private static readonly HashSet<long> TabletCoverLoading = new HashSet<long>();
 	private static readonly string[] CoverExts = { ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp" };
+	private static readonly Regex TmpCrop = new Regex(@"^tmp-\d+-r\d+\.\w+$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
 	private string TabletLocal => $"http://127.0.0.1:{_gs.TabletPort}/local/";
 
@@ -316,7 +318,7 @@ public partial class MainWindow
 		TabletBadgeText.Text = waiting.ToString();
 	}
 
-	/// <summary>封面用解压出的第一页（文件名按长度再按字典序，和页码顺序一致），在后台读成小图。</summary>
+	/// <summary>封面用解压出的第一页（自然排序，避免短文件名广告页或尾页排到封面前面），在后台读成小图。</summary>
 	private void LoadTabletCover(TabletItem item)
 	{
 		long gid = item.Gid;
@@ -341,8 +343,12 @@ public partial class MainWindow
 				if (Directory.Exists(dir))
 				{
 					foreach (string file in Directory.EnumerateFiles(dir)
-						.Where(f => CoverExts.Contains(Path.GetExtension(f).ToLowerInvariant()) && !Path.GetFileName(f).StartsWith("."))
-						.OrderBy(f => Path.GetFileName(f).Length).ThenBy(f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase)
+						.Where(f =>
+						{
+							string name = Path.GetFileName(f);
+							return CoverExts.Contains(Path.GetExtension(f).ToLowerInvariant()) && !name.StartsWith(".") && !TmpCrop.IsMatch(name);
+						})
+						.OrderBy(f => Path.GetFileName(f), NaturalComparer.Instance)
 						.Take(3))
 					{
 						try
