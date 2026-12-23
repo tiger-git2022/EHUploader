@@ -82,6 +82,7 @@ public partial class MainWindow : FluentWindow
 		};
 		ApplicationThemeManager.Changed += OnThemeChanged;
 		Closed += delegate { ApplicationThemeManager.Changed -= OnThemeChanged; };
+		BackdropGuard.Attach(this, UpdateTint);
 		CloseToTray.IsChecked = _gs.CloseToTray;
 		InitTray();
 		InitUpdateCheck();

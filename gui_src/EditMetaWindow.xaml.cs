@@ -21,6 +21,7 @@ public partial class EditMetaWindow : FluentWindow
 	public EditMetaWindow(WorkItem item)
 	{
 		InitializeComponent();
+		BackdropGuard.Attach(this);
 		_item = item;
 		HeadText.Text = item.Title + "\n" + item.Author;
 		if (item.Partial)
