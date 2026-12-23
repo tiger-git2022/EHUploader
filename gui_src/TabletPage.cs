@@ -112,7 +112,7 @@ public partial class MainWindow
 {
 	private readonly ObservableCollection<TabletItem> _tablet = new ObservableCollection<TabletItem>();
 	private readonly DispatcherTimer _tabletPoll = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
-	private static readonly HttpClient TabletHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+	private static readonly HttpClient TabletHttp = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(10) };
 	private Backend _tabletBackend;
 	private DateTime _tabletStarted;
 	private string _tabletAddress = "";
@@ -142,6 +142,20 @@ public partial class MainWindow
 			}
 		};
 		_tabletPoll.Start();
+		IsVisibleChanged += delegate
+		{
+			if (_page == 5 && IsVisible)
+			{
+				TabletRefresh();
+			}
+		};
+		Activated += delegate
+		{
+			if (_page == 5 && IsVisible)
+			{
+				TabletRefresh();
+			}
+		};
 		Closed += delegate { StopTablet(); };
 		if (_gs.TabletEnabled)
 		{
@@ -473,13 +487,26 @@ public partial class MainWindow
 
 	private string[] _tabletOnline = new string[0];
 	private int _tabletPaired;
+	private Task<bool> _tabletRefreshTask;
 
-	private async void TabletRefresh()
+	private void TabletRefresh() => _ = TabletRefreshAsync();
+
+	private Task<bool> TabletRefreshAsync()
 	{
 		if (_tabletBackend == null || !_tabletBackend.Running)
 		{
-			return;
+			return Task.FromResult(false);
 		}
+		if (_tabletRefreshTask != null && !_tabletRefreshTask.IsCompleted)
+		{
+			return _tabletRefreshTask;
+		}
+		_tabletRefreshTask = DoTabletRefreshAsync();
+		return _tabletRefreshTask;
+	}
+
+	private async Task<bool> DoTabletRefreshAsync()
+	{
 		try
 		{
 			string text = await TabletHttp.GetStringAsync(TabletLocal + "items");
@@ -489,27 +516,37 @@ public partial class MainWindow
 			_tabletCode = Json.Str(d, "code");
 			SetTabletItems(Json.List(d, "items").OfType<Dictionary<string, object>>());
 			UpdateTabletStatus();
+			return true;
 		}
 		catch
 		{
 			// 服务刚启动或正在重启，下次再刷新
+			return false;
 		}
 	}
 
-	private async Task<bool> TabletPost(string action, object body)
+	private async Task<Dictionary<string, object>> TabletPostJson(string action, object body)
 	{
 		try
 		{
 			using StringContent content = new StringContent(Json.Serialize(body ?? new Dictionary<string, object>()), Encoding.UTF8, "application/json");
 			using HttpResponseMessage r = await TabletHttp.PostAsync(TabletLocal + action, content);
-			return r.IsSuccessStatusCode;
+			if (!r.IsSuccessStatusCode)
+			{
+				FooterStatus.Text = $"收发服务返回错误（{(int)r.StatusCode}）";
+				return null;
+			}
+			string text = await r.Content.ReadAsStringAsync();
+			return Json.Parse(text) ?? new Dictionary<string, object>();
 		}
 		catch (Exception ex)
 		{
 			FooterStatus.Text = "收发服务没有响应：" + ex.Message;
-			return false;
+			return null;
 		}
 	}
+
+	private async Task<bool> TabletPost(string action, object body) => await TabletPostJson(action, body) != null;
 
 	private List<TabletItem> SelectedTablet()
 	{
@@ -564,27 +601,48 @@ public partial class MainWindow
 		{
 			return;
 		}
-		List<TabletItem> empty = sel.Where(i => i.Translated == 0).ToList();
-		if (empty.Count == sel.Count)
+		// 不靠界面缓存的 Translated 拦人：交给 tablet_bridge.py 实时检查磁盘上的 manga_translator_work\result
+		Dictionary<string, object> res = await TabletPostJson("pack", new Dictionary<string, object> { ["gids"] = sel.Select(i => i.Gid).ToArray() });
+		if (res != null)
 		{
-			MessageBox.Show(this, "选中的作品还没有译图（manga_translator_work\\result 是空的），翻译完再打包。", "平板收发");
-			return;
+			int queuedCount = Json.Has(res, "queued") ? Json.List(res, "queued").Length : sel.Count;
+			int emptyCount = Json.Has(res, "empty") ? Json.List(res, "empty").Length : 0;
+			if (queuedCount == 0 && emptyCount > 0)
+			{
+				MessageBox.Show(this, "选中的作品还没有译图（manga_translator_work\\result 是空的），翻译完再打包。", "平板收发");
+			}
+			else if (queuedCount > 0)
+			{
+				FooterStatus.Text = $"已开始打包 {queuedCount} 本" + (emptyCount > 0 ? $"，{emptyCount} 本还没有译图，跳过" : "");
+			}
 		}
-		if (await TabletPost("pack", new Dictionary<string, object> { ["gids"] = sel.Where(i => i.Translated > 0).Select(i => i.Gid).ToArray() }))
-		{
-			FooterStatus.Text = $"已开始打包 {sel.Count - empty.Count} 本" + (empty.Count > 0 ? $"，{empty.Count} 本还没有译图，跳过" : "");
-		}
-		TabletRefresh();
+		await TabletRefreshAsync();
 	}
 
 	private async void TabletRender_Click(object sender, RoutedEventArgs e)
 	{
 		List<TabletItem> sel = SelectedTablet();
-		if (sel.Count > 0 && await TabletPost("render", new Dictionary<string, object> { ["gids"] = sel.Select(i => i.Gid).ToArray() }))
+		if (sel.Count == 0)
+		{
+			return;
+		}
+		await TabletRefreshAsync();
+		List<TabletItem> hasResult = sel.Where(i => i.Translated > 0 && i.State != "stopped").ToList();
+		if (hasResult.Count > 0)
+		{
+			string tip = hasResult.Count == 1
+				? $"「{hasResult[0].Title}」里已经有 {hasResult[0].Translated} 张译图，渲染完成后会覆盖 manga_translator_work\\result 里的同名译图。\n\n如果已经用其他工具渲染好了，请改点「直接打包送回」。确定要重新渲染吗？"
+				: $"选中的作品里有 {hasResult.Count} 本已经有译图，渲染完成后会覆盖 manga_translator_work\\result 里的同名译图。\n\n如果已经用其他工具渲染好了，请改点「直接打包送回」。确定要重新渲染吗？";
+			if (MessageBox.Show(this, tip, "渲染并送回", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+			{
+				return;
+			}
+		}
+		if (await TabletPost("render", new Dictionary<string, object> { ["gids"] = sel.Select(i => i.Gid).ToArray() }))
 		{
 			FooterStatus.Text = $"已排队导入翻译并渲染 {sel.Count} 本，渲染完自动打包送回";
 		}
-		TabletRefresh();
+		await TabletRefreshAsync();
 	}
 
 	private async void TabletOcrAgain_Click(object sender, RoutedEventArgs e)

@@ -677,7 +677,7 @@
                                 <ui:Button x:Name="TabletRender" Content="渲染并送回" Appearance="Primary" Icon="{ui:SymbolIcon PaintBrush24}" Margin="0,0,8,0" Click="TabletRender_Click"
                                            ToolTip="用 manga-translator-ui 的「导入翻译并渲染」把译文嵌进图里，然后写回 cbz，等平板取回"/>
                                 <ui:Button x:Name="TabletPack" Content="直接打包送回" Icon="{ui:SymbolIcon FolderZip24}" Margin="0,0,8,0" Click="TabletPack_Click"
-                                           ToolTip="已经渲染好了：把 manga_translator_work\result 里的译图写回 cbz；译图不到原图 40% 时只保留译图"/>
+                                           ToolTip="已经渲染好了：把 manga_translator_work\result 里的译图写回 cbz；译图不到原图 65% 时只保留译图"/>
                                 <ui:Button Content="重新识别原文" Icon="{ui:SymbolIcon ScanText24}" Margin="0,0,8,0" Click="TabletOcrAgain_Click"/>
                                 <ui:Button Content="打开翻译文件夹" Icon="{ui:SymbolIcon FolderOpen24}" Margin="0,0,8,0" Click="TabletOpenWork_Click"
                                            ToolTip="解压出的原图所在的文件夹（拖进 manga-translator-ui 翻译）"/>

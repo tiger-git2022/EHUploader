@@ -7,7 +7,7 @@
 收到的漫画放在 漫画根目录\\批次\\{gid}-[标题]\\{gid}.cbz（和 ComicInfo.xml），解压到 漫画根目录\\批次\\{gid}\\，
 和作品列表扫描、manga-translator-ui 用的结构一样。翻好文字后点「渲染并送回」：用 manga-translator-ui 的
 「导入翻译并渲染」把译文嵌进图里，放进 {gid}\\manga_translator_work\\result，再按 cbz-refill 的规则写回 {gid}.cbz：
-译图不到原图 40% 时只保留译图（重新编号），否则逐页替换。已经自己渲染好的，点「直接打包送回」只做后半步。
+译图不到原图 65% 时只保留译图（重新编号），否则逐页替换。已经自己渲染好的，点「直接打包送回」只做后半步。
 
 通信（HTTP，端口默认 38765，同一端口的 UDP 用来让平板自动找到电脑）：
   POST /pair                              配对码换取令牌
@@ -55,7 +55,7 @@ DISCOVER = b"EHV-TABLET-DISCOVER"
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif", ".jxl"}
 TMP_CROP = re.compile(r"^tmp-\d+-r\d+\.\w+$", re.I)   # 翻译工具修图时留下的小裁切图，不是正文页
 SKIP_DIRS = {"已上传", "老文件", "att-mz", "tests", "pipeline_backups"}
-SPECIAL_RATIO = 0.4
+SPECIAL_RATIO = 0.65
 BAD_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 GID_RE = re.compile(r"-?\d+")
 WORK_DIR_RE = re.compile(r"^(-?\d+)-")
@@ -818,9 +818,25 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["newcode"] and method == "POST":
             b.new_code()
             return self.send_json({"code": b.code})
-        if parts in (["pack"], ["remove"], ["ocr"], ["render"]) and method == "POST":
+        if parts == ["pack"] and method == "POST":
             gids = [str(g) for g in self.body_json().get("gids", [])]
-            queued = {"pack": ("pack_queued", "等待打包"), "ocr": ("ocr_queued", "等待识别原文"),
+            queued_gids, empty_gids = [], []
+            for g in gids:
+                it = b.state.item(g)
+                if not it:
+                    continue
+                if not b.result_images(it):
+                    empty_gids.append(it["gid"])
+                    continue
+                b.state.update(g, state="pack_queued", message="等待打包")
+                b.jobs.put(("pack", g))
+                queued_gids.append(it["gid"])
+            if queued_gids:
+                b.changed()
+            return self.send_json({"ok": True, "queued": queued_gids, "empty": empty_gids})
+        if parts in (["remove"], ["ocr"], ["render"]) and method == "POST":
+            gids = [str(g) for g in self.body_json().get("gids", [])]
+            queued = {"ocr": ("ocr_queued", "等待识别原文"),
                       "render": ("render_queued", "等待导入翻译并渲染")}
             for g in gids:
                 if not b.state.item(g):
