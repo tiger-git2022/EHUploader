@@ -85,22 +85,26 @@ public partial class TabletHiddenWindow : FluentWindow
 
 	private void ApplyFilter()
 	{
-		if (SearchBox == null || LangFilter == null || HideTakenCheck == null || OnlyExistingCheck == null)
+		if (SearchBox == null || LangFilter == null || FileFilter == null || HideTakenCheck == null)
 		{
 			return;
 		}
 		string q = (SearchBox.Text ?? "").Trim();
-		bool onlyExisting = OnlyExistingCheck.IsChecked == true;
 		bool hideTaken = HideTakenCheck.IsChecked == true;
 		int langIdx = LangFilter.SelectedIndex;
+		int fileIdx = FileFilter.SelectedIndex;
 		IEnumerable<TabletItem> rows = _all;
 		if (hideTaken)
 		{
 			rows = rows.Where(i => !string.Equals(i.State, "taken", StringComparison.OrdinalIgnoreCase));
 		}
-		if (onlyExisting)
+		if (fileIdx == 1)
 		{
 			rows = rows.Where(i => i.HasAnyFile);
+		}
+		else if (fileIdx == 2)
+		{
+			rows = rows.Where(i => !i.HasAnyFile);
 		}
 		if (langIdx == 1)
 		{

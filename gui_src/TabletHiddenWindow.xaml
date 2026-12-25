@@ -24,16 +24,20 @@
             <TextBlock x:Name="SummaryText" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
             <DockPanel Margin="0,10,0,0">
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
-                    <ComboBox x:Name="LangFilter" Width="152" SelectedIndex="0" Margin="0,0,10,0" SelectionChanged="Filter_Changed"
+                    <ComboBox x:Name="LangFilter" Width="152" SelectedIndex="0" Margin="0,0,8,0" SelectionChanged="Filter_Changed"
                               ToolTip="按标题是否带有中国翻译 / 汉化 / Chinese（简繁英）标记筛选">
                         <ComboBoxItem Content="全部标题"/>
                         <ComboBoxItem Content="含汉化 / 中文"/>
                         <ComboBoxItem Content="不含汉化 / 中文"/>
                     </ComboBox>
+                    <ComboBox x:Name="FileFilter" Width="136" SelectedIndex="0" Margin="0,0,10,0" SelectionChanged="Filter_Changed"
+                              ToolTip="按本地原图文件夹或 cbz 压缩包是否仍在原路径筛选">
+                        <ComboBoxItem Content="全部文件状态"/>
+                        <ComboBoxItem Content="只看本地已有"/>
+                        <ComboBoxItem Content="只看本地没有"/>
+                    </ComboBox>
                     <CheckBox x:Name="HideTakenCheck" Content="隐藏平板已取回" VerticalAlignment="Center" Margin="0,0,10,0"
                               Click="Filter_Changed" ToolTip="不显示状态为「平板已取回」的记录"/>
-                    <CheckBox x:Name="OnlyExistingCheck" Content="只看本地仍有文件" VerticalAlignment="Center" Margin="0,0,10,0"
-                              Click="Filter_Changed"/>
                     <ui:Button Content="全选筛选" Padding="10,5" Click="CheckVisible_Click" ToolTip="勾选当前筛选显示出来的全部记录"/>
                     <ui:Button x:Name="ClearCheckButton" Content="清空勾选" Padding="10,5" Margin="6,0,0,0" Click="ClearChecks_Click" IsEnabled="False"/>
                 </StackPanel>
