@@ -36,7 +36,7 @@ public partial class TabletHiddenWindow : FluentWindow
 		_openItem = openItem;
 		_copyText = copyText;
 		InitializeComponent();
-		BackdropGuard.Attach(this);
+		BackdropGuard.AttachDialog(this);
 		HiddenGrid.ItemsSource = _shown;
 		Loaded += async delegate { await ReloadAsync(); };
 	}

@@ -12,7 +12,7 @@ public partial class PromptWindow : FluentWindow
 	public PromptWindow(string template)
 	{
 		InitializeComponent();
-		BackdropGuard.Attach(this);
+		BackdropGuard.AttachDialog(this);
 		TemplateBox.Text = template;
 		Legend.Text = "复制时会换成这一本的内容：\n" + string.Join("\n", TabletPrompt.Placeholders.Select(p => p.Key + "　" + p.Desc));
 	}

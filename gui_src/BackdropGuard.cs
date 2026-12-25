@@ -1,8 +1,10 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Shapes;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using Wpf.Ui.Appearance;
@@ -79,9 +81,87 @@ internal sealed class BackdropGuard
 		}
 	}
 
+	public static WindowBackdropType CurrentBackdrop { get; set; } = WindowBackdropType.Mica;
+	public static int CurrentTintPercent { get; set; }
+
 	public static void Attach(FluentWindow window, Action afterRefresh = null)
 	{
 		_ = new BackdropGuard(window, afterRefresh);
+	}
+
+	/// <summary>让弹出子窗口沿用主窗口当前的背景材质（亚克力 / 云母 / 无）和亚克力底色深浅。</summary>
+	public static void AttachDialog(FluentWindow window)
+	{
+		WindowBackdropType backdrop = CurrentBackdrop;
+		window.WindowBackdropType = backdrop;
+
+		Rectangle tint = null;
+		if (window.Content is Grid root)
+		{
+			tint = new Rectangle { IsHitTestVisible = false, Opacity = 0 };
+			if (root.RowDefinitions.Count > 1)
+			{
+				Grid.SetRowSpan(tint, root.RowDefinitions.Count);
+			}
+			if (root.ColumnDefinitions.Count > 1)
+			{
+				Grid.SetColumnSpan(tint, root.ColumnDefinitions.Count);
+			}
+			Panel.SetZIndex(tint, -100);
+			root.Children.Insert(0, tint);
+		}
+
+		void UpdateTint()
+		{
+			if (tint == null)
+			{
+				return;
+			}
+			bool acrylic = window.WindowBackdropType == WindowBackdropType.Acrylic;
+			bool dark = ApplicationThemeManager.GetAppTheme() == ApplicationTheme.Dark;
+			tint.Fill = new SolidColorBrush(dark ? Color.FromRgb(0x20, 0x20, 0x20) : Color.FromRgb(0xF3, 0xF3, 0xF3));
+			tint.Opacity = acrylic ? Math.Max(0, Math.Min(100, CurrentTintPercent)) / 100.0 : 0.0;
+		}
+
+		void OnSourceInitialized(object sender, EventArgs e)
+		{
+			if (backdrop != WindowBackdropType.None && WindowBackdrop.IsSupported(backdrop))
+			{
+				WindowBackdrop.ApplyBackdrop(window, backdrop);
+				if (ApplicationThemeManager.GetAppTheme() == ApplicationTheme.Dark)
+				{
+					WindowBackgroundManager.ApplyDarkThemeToWindow(window);
+				}
+				else
+				{
+					WindowBackgroundManager.RemoveDarkThemeFromWindow(window);
+				}
+				window.Background = Brushes.Transparent;
+			}
+			UpdateTint();
+		}
+
+		void OnThemeChanged(ApplicationTheme theme, Color accent)
+		{
+			try
+			{
+				window.Dispatcher.BeginInvoke((Action)UpdateTint);
+			}
+			catch
+			{
+			}
+		}
+
+		window.SourceInitialized += OnSourceInitialized;
+		ApplicationThemeManager.Changed += OnThemeChanged;
+		window.Closed += delegate
+		{
+			window.SourceInitialized -= OnSourceInitialized;
+			ApplicationThemeManager.Changed -= OnThemeChanged;
+		};
+
+		UpdateTint();
+		Attach(window, UpdateTint);
 	}
 
 	private void OnSourceInitialized(object sender, EventArgs e)

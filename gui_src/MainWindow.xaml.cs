@@ -2032,12 +2032,15 @@ public partial class MainWindow : FluentWindow
 			_watching = true;
 		}
 		WindowBackdropType = backdrop;
+		BackdropGuard.CurrentBackdrop = backdrop;
 		UpdateTint();
 	}
 
 	private void UpdateTint()
 	{
 		bool acrylic = _gs.Backdrop == "acrylic";
+		BackdropGuard.CurrentBackdrop = WindowBackdropType;
+		BackdropGuard.CurrentTintPercent = _gs.TintPercent;
 		bool dark = ApplicationThemeManager.GetAppTheme() == ApplicationTheme.Dark;
 		Tint.Fill = new System.Windows.Media.SolidColorBrush(dark ? System.Windows.Media.Color.FromRgb(0x20, 0x20, 0x20) : System.Windows.Media.Color.FromRgb(0xF3, 0xF3, 0xF3));
 		Tint.Opacity = acrylic ? _gs.TintPercent / 100.0 : 0.0;

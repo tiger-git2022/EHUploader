@@ -451,7 +451,18 @@ def api_gdata(pairs: list[tuple[int, str]]) -> dict[int, dict]:
         def call():
             req = urllib.request.Request(API, data=body, headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=30) as r:
-                return json.load(r)["gmetadata"]
+                raw = r.read().decode("utf-8", "replace").strip()
+            if not raw:
+                raise OSError("E-Hentai API 返回空响应")
+            try:
+                data = json.loads(raw)
+            except ValueError as e:
+                if "banned" in raw.lower():
+                    raise RuntimeError(f"当前出口 IP 被 E-Hentai 临时封禁，请切换代理节点后重试（{raw[:200]}）") from e
+                raise RuntimeError(f"E-Hentai API 返回非 JSON 内容：{raw[:200]}") from e
+            if "gmetadata" not in data:
+                raise RuntimeError(f"E-Hentai API 返回异常：{raw[:200]}")
+            return data["gmetadata"]
         for g in net_retry(call, "e-hentai API"):
             if "error" not in g:
                 out[int(g["gid"])] = g

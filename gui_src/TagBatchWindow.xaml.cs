@@ -30,7 +30,7 @@ public partial class TagBatchWindow : FluentWindow
 	public TagBatchWindow(string title, string intro, string okText, List<Entry> entries = null, string initialTags = "female:mind control")
 	{
 		InitializeComponent();
-		BackdropGuard.Attach(this);
+		BackdropGuard.AttachDialog(this);
 		Title = title;
 		Bar.Title = title;
 		Intro.Text = intro;
