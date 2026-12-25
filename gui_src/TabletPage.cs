@@ -12,6 +12,8 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -24,8 +26,23 @@ namespace EHUploader;
 public sealed class TabletItem : INotifyPropertyChanged
 {
 	private ImageSource _cover;
+	private bool _checked;
 
 	public event PropertyChangedEventHandler PropertyChanged;
+
+	/// <summary>勾选框状态：刷新列表时保留，不会被后台状态更新清掉。</summary>
+	public bool Checked
+	{
+		get => _checked;
+		set
+		{
+			if (_checked != value)
+			{
+				_checked = value;
+				PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Checked)));
+			}
+		}
+	}
 
 	private static readonly Dictionary<string, string> States = new Dictionary<string, string>
 	{
@@ -142,6 +159,7 @@ public sealed class TabletItem : INotifyPropertyChanged
 public partial class MainWindow
 {
 	private readonly ObservableCollection<TabletItem> _tablet = new ObservableCollection<TabletItem>();
+	private ICollectionView _tabletView;
 	private readonly DispatcherTimer _tabletPoll = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
 	private static readonly HttpClient TabletHttp = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(10) };
 	private Backend _tabletBackend;
@@ -163,7 +181,9 @@ public partial class MainWindow
 
 	private void InitTablet()
 	{
-		TabletGrid.ItemsSource = _tablet;
+		_tabletView = CollectionViewSource.GetDefaultView(_tablet);
+		_tabletView.Filter = MatchTabletFilter;
+		TabletGrid.ItemsSource = _tabletView;
 		TabletEnabled.IsChecked = _gs.TabletEnabled;
 		TabletOcr.IsChecked = _gs.TabletOcr;
 		_tabletPoll.Tick += delegate
@@ -366,6 +386,172 @@ public partial class MainWindow
 		int waiting = _tablet.Count(i => i.State == "waiting");
 		TabletBadge.Visibility = waiting > 0 ? Visibility.Visible : Visibility.Collapsed;
 		TabletBadgeText.Text = waiting.ToString();
+		_tabletView?.Refresh();
+		UpdateTabletFilterInfo();
+	}
+
+	private bool MatchTabletFilter(object obj)
+	{
+		if (obj is not TabletItem item)
+		{
+			return false;
+		}
+		int stateIdx = TabletStateFilter?.SelectedIndex ?? 0;
+		switch (stateIdx)
+		{
+			case 1: // 未传回平板
+				if (string.Equals(item.State, "taken", StringComparison.OrdinalIgnoreCase))
+				{
+					return false;
+				}
+				break;
+			case 2: // 已传回平板
+				if (!string.Equals(item.State, "taken", StringComparison.OrdinalIgnoreCase))
+				{
+					return false;
+				}
+				break;
+			case 3: // 已打包待取回
+				if (!string.Equals(item.State, "ready", StringComparison.OrdinalIgnoreCase))
+				{
+					return false;
+				}
+				break;
+			case 4: // 待翻译 / 处理中
+				if (string.Equals(item.State, "ready", StringComparison.OrdinalIgnoreCase)
+					|| string.Equals(item.State, "taken", StringComparison.OrdinalIgnoreCase))
+				{
+					return false;
+				}
+				break;
+		}
+		int langIdx = TabletLangFilter?.SelectedIndex ?? 0;
+		if (langIdx == 1 && !TabletPrompt.HasChineseTag(item.Title))
+		{
+			return false;
+		}
+		if (langIdx == 2 && TabletPrompt.HasChineseTag(item.Title))
+		{
+			return false;
+		}
+		string q = (TabletSearchBox?.Text ?? "").Trim();
+		if (q.Length > 0)
+		{
+			string[] terms = q.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+			bool hit = terms.All(t =>
+				item.Gid.ToString().IndexOf(t, StringComparison.OrdinalIgnoreCase) >= 0
+				|| (item.Title ?? "").IndexOf(t, StringComparison.OrdinalIgnoreCase) >= 0
+				|| (item.Folder ?? "").IndexOf(t, StringComparison.OrdinalIgnoreCase) >= 0
+				|| (item.Location ?? "").IndexOf(t, StringComparison.OrdinalIgnoreCase) >= 0
+				|| (item.StateText ?? "").IndexOf(t, StringComparison.OrdinalIgnoreCase) >= 0);
+			if (!hit)
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private List<TabletItem> VisibleTabletItems() => _tabletView?.Cast<TabletItem>().ToList() ?? _tablet.ToList();
+
+	private void UpdateTabletFilterInfo()
+	{
+		if (TabletFilterInfo == null)
+		{
+			return;
+		}
+		List<TabletItem> visible = VisibleTabletItems();
+		int checkedVisible = visible.Count(i => i.Checked);
+		int checkedTotal = _tablet.Count(i => i.Checked);
+		bool filtered = visible.Count != _tablet.Count;
+		List<string> parts = new List<string>();
+		if (filtered)
+		{
+			parts.Add($"筛选 {visible.Count}/{_tablet.Count}");
+		}
+		if (checkedVisible > 0)
+		{
+			parts.Add($"已勾选 {checkedVisible}");
+		}
+		TabletFilterInfo.Text = string.Join(" · ", parts);
+		if (TabletClearCheckButton != null)
+		{
+			TabletClearCheckButton.IsEnabled = checkedTotal > 0;
+		}
+		if (TabletCheckAll != null)
+		{
+			TabletCheckAll.IsChecked = visible.Count > 0 && checkedVisible == visible.Count
+				? true
+				: (checkedVisible == 0 ? false : (bool?)null);
+		}
+	}
+
+	private void TabletFilter_Changed(object sender, RoutedEventArgs e)
+	{
+		if (_tabletView == null)
+		{
+			return;
+		}
+		_tabletView.Refresh();
+		UpdateTabletFilterInfo();
+	}
+
+	private void TabletCheck_Click(object sender, RoutedEventArgs e) => UpdateTabletFilterInfo();
+
+	private void TabletCheckAll_Click(object sender, RoutedEventArgs e)
+	{
+		bool check = TabletCheckAll.IsChecked == true;
+		foreach (TabletItem it in VisibleTabletItems())
+		{
+			it.Checked = check;
+		}
+		UpdateTabletFilterInfo();
+	}
+
+	private void TabletCheckVisible_Click(object sender, RoutedEventArgs e)
+	{
+		List<TabletItem> visible = VisibleTabletItems();
+		foreach (TabletItem it in visible)
+		{
+			it.Checked = true;
+		}
+		UpdateTabletFilterInfo();
+		FooterStatus.Text = $"已勾选当前显示的 {visible.Count} 本作品";
+	}
+
+	private void TabletClearChecks_Click(object sender, RoutedEventArgs e)
+	{
+		foreach (TabletItem it in _tablet)
+		{
+			it.Checked = false;
+		}
+		UpdateTabletFilterInfo();
+		FooterStatus.Text = "已清空所有勾选";
+	}
+
+	private void TabletCheckSameAuthor_Click(object sender, RoutedEventArgs e)
+	{
+		if (TabletRowOf(sender) is not TabletItem item)
+		{
+			return;
+		}
+		string author = TabletPrompt.ExtractAuthor(item.Title);
+		if (string.IsNullOrEmpty(author))
+		{
+			FooterStatus.Text = "这条标题里没有可识别的 [社团 (作者)] 前缀";
+			return;
+		}
+		int count = 0;
+		foreach (TabletItem it in VisibleTabletItems())
+		{
+			if (string.Equals(TabletPrompt.ExtractAuthor(it.Title), author, StringComparison.OrdinalIgnoreCase))
+			{
+				it.Checked = true;
+				count++;
+			}
+		}
+		UpdateTabletFilterInfo();
+		FooterStatus.Text = $"已勾选 {author} 的 {count} 本作品";
 	}
 
 	/// <summary>封面优先用解压出的第一页（自然排序），原图目录不在时回退读取 cbz 里的第一页，在后台读成小图。</summary>
@@ -670,10 +856,14 @@ public partial class MainWindow
 
 	private List<TabletItem> SelectedTablet()
 	{
-		List<TabletItem> list = TabletGrid.SelectedItems.OfType<TabletItem>().ToList();
+		List<TabletItem> list = VisibleTabletItems().Where(i => i.Checked).ToList();
 		if (list.Count == 0)
 		{
-			FooterStatus.Text = "先在列表里选中作品（可以按住 Ctrl 或 Shift 多选）";
+			list = TabletGrid.SelectedItems.OfType<TabletItem>().ToList();
+		}
+		if (list.Count == 0)
+		{
+			FooterStatus.Text = "先勾选或选中作品（可直接点左侧勾选框多选）";
 		}
 		return list;
 	}
@@ -777,6 +967,45 @@ public partial class MainWindow
 	}
 
 	private string TabletPromptTemplate => string.IsNullOrWhiteSpace(_gs.TabletPrompt) ? TabletPrompt.DefaultTemplate : _gs.TabletPrompt;
+	private string TabletGuidePromptTemplate => string.IsNullOrWhiteSpace(_gs.TabletGuidePrompt) ? TabletPrompt.DefaultGuideTemplate : _gs.TabletGuidePrompt;
+
+	private void SaveTabletGuidePrompt(string raw)
+	{
+		string t = (raw ?? "").Trim();
+		_gs.TabletGuidePrompt = t.Length == 0 || t == TabletPrompt.DefaultGuideTemplate.Trim() ? null : t;
+		SaveGui();
+		FooterStatus.Text = "导读提示词模板已保存";
+	}
+
+	private void OpenGuidePromptDialog(Window owner, IReadOnlyList<TabletItem> items)
+	{
+		if (items == null || items.Count == 0)
+		{
+			return;
+		}
+		GuidePromptWindow dlg = new GuidePromptWindow(
+			_gs.Root,
+			items,
+			() => TabletGuidePromptTemplate,
+			SaveTabletGuidePrompt)
+		{
+			Owner = owner ?? this,
+		};
+		if (dlg.ShowDialog() == true)
+		{
+			CopyTabletText(dlg.ResultText, $"{items.Count} 本作品的导读提示词");
+		}
+	}
+
+	private void TabletGuidePrompt_Click(object sender, RoutedEventArgs e)
+	{
+		List<TabletItem> sel = SelectedTablet();
+		if (sel.Count == 0)
+		{
+			return;
+		}
+		OpenGuidePromptDialog(this, sel);
+	}
 
 	/// <summary>点的是哪一行：行里的按钮取自己那一行，右键菜单取选中的那一行。</summary>
 	private TabletItem TabletRowOf(object sender) => (sender as FrameworkElement)?.DataContext as TabletItem ?? TabletGrid.SelectedItem as TabletItem;
@@ -920,6 +1149,28 @@ public partial class MainWindow
 		return restored;
 	}
 
+	private async Task<long[]> PurgeTabletHiddenAsync(long[] gids)
+	{
+		if (gids == null || gids.Length == 0)
+		{
+			return Array.Empty<long>();
+		}
+		Dictionary<string, object> res = await TabletPostJson("purge", new Dictionary<string, object> { ["gids"] = gids });
+		if (res == null)
+		{
+			return Array.Empty<long>();
+		}
+		long[] purged = Json.List(res, "purged")
+			.Select(x => Convert.ToInt64(x, System.Globalization.CultureInfo.InvariantCulture))
+			.ToArray();
+		if (purged.Length > 0)
+		{
+			await TabletRefreshAsync();
+			FooterStatus.Text = $"已彻底清除 {purged.Length} 条已移出记录（本地文件未改动）";
+		}
+		return purged;
+	}
+
 	private void TabletHidden_Click(object sender, RoutedEventArgs e)
 	{
 		if (_tabletBackend == null || !_tabletBackend.Running)
@@ -930,10 +1181,12 @@ public partial class MainWindow
 		TabletHiddenWindow dlg = new TabletHiddenWindow(
 			LoadTabletHiddenAsync,
 			RestoreTabletHiddenAsync,
+			PurgeTabletHiddenAsync,
 			LoadTabletCover,
 			it => OpenTabletPath(Path.Combine(_gs.Root, it.Folder, it.Gid.ToString())),
 			it => OpenTabletPath(Path.Combine(_gs.Root, it.Folder, it.Dir)),
-			CopyTabletText)
+			CopyTabletText,
+			(owner, list) => OpenGuidePromptDialog(owner, list))
 		{
 			Owner = this,
 		};

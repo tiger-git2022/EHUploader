@@ -19,7 +19,7 @@
   GET  /api/items/{gid}/result            取回打包好的 cbz
   POST /api/items/{gid}/taken             平板已取回
   DELETE /api/items/{gid}                 平板撤销（文件留着，只是不再出现在列表里）
-  /local/*                                只接受本机（EXE 界面）的请求：列表、已移出记录、恢复、渲染、打包送回、停止、移出列表、换配对码
+  /local/*                                只接受本机（EXE 界面）的请求：列表、已移出记录、恢复、彻底清除、渲染、打包送回、停止、移出列表、换配对码
 
 识别原文和渲染可以中途停止（或程序关掉时被打断），下次再点同一个按钮从没做完的页接着做：
 manga-translator-ui 不加 --overwrite 时会跳过已经有结果的页；渲染每页单独一批（batch_size=1），做完一页就落盘。
@@ -858,6 +858,22 @@ class Handler(BaseHTTPRequestHandler):
                 log(f"已从已移出记录恢复 {len(restored)} 本：{', '.join(map(str, restored))}")
                 b.changed()
             return self.send_json({"ok": True, "restored": restored})
+        if parts == ["purge"] and method == "POST":
+            gids = [str(g) for g in self.body_json().get("gids", [])]
+            purged = []
+            with b.state.lock:
+                for g in gids:
+                    it = b.state.item(g)
+                    if not it or not it.get("hidden"):
+                        continue
+                    b.state.items.pop(g, None)
+                    purged.append(it["gid"])
+                if purged:
+                    b.state.save()
+            if purged:
+                log(f"已彻底清除 {len(purged)} 条已移出记录（本地文件未改动）：{', '.join(map(str, purged))}")
+                b.changed()
+            return self.send_json({"ok": True, "purged": purged})
         if parts == ["newcode"] and method == "POST":
             b.new_code()
             return self.send_json({"code": b.code})

@@ -16,7 +16,7 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-        <ui:TitleBar Grid.Row="0" Title="提示词模板" ShowMinimize="False" ShowMaximize="False"/>
+        <ui:TitleBar Grid.Row="0" x:Name="Bar" Title="提示词模板" ShowMinimize="False" ShowMaximize="False"/>
         <ui:TextBox Grid.Row="1" x:Name="TemplateBox" Margin="24,4,24,0" AcceptsReturn="True" AcceptsTab="True" TextWrapping="Wrap"
                     VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"/>
         <TextBlock Grid.Row="2" x:Name="Legend" Margin="24,10,24,0" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>

@@ -618,17 +618,44 @@
                                 <TextBlock x:Name="TabletBar" Style="{StaticResource Muted}" VerticalAlignment="Center"
                                            ToolTip="在 manga-translator-ui 里翻好文字后，选中作品点「渲染并送回」：自动跑「导入翻译并渲染」，再按译图数量逐页替换或只保留译图写回 cbz，平板会自动取回。已经自己渲染好（译图在 作品编号\manga_translator_work\result 里）的，点「直接打包送回」。"/>
                             </DockPanel>
+                            <!-- 筛选与快速勾选栏：按关键词、传回平板状态、标题汉化标记筛选，配合多选框批量操作 -->
+                            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                                    <ComboBox x:Name="TabletStateFilter" Width="138" SelectedIndex="0" SelectionChanged="TabletFilter_Changed"
+                                              ToolTip="按是否已传回平板或当前处理状态筛选">
+                                        <ComboBoxItem Content="全部状态"/>
+                                        <ComboBoxItem Content="未传回平板"/>
+                                        <ComboBoxItem Content="已传回平板"/>
+                                        <ComboBoxItem Content="已打包待取回"/>
+                                        <ComboBoxItem Content="待翻译 / 处理中"/>
+                                    </ComboBox>
+                                    <ComboBox x:Name="TabletLangFilter" Width="136" Margin="6,0,0,0" SelectedIndex="0" SelectionChanged="TabletFilter_Changed"
+                                              ToolTip="按标题是否带有中国翻译 / 汉化 / Chinese（简繁英）标记筛选">
+                                        <ComboBoxItem Content="全部标题"/>
+                                        <ComboBoxItem Content="含汉化 / 中文"/>
+                                        <ComboBoxItem Content="不含汉化 / 中文"/>
+                                    </ComboBox>
+                                    <ui:Button Content="全选筛选" Margin="6,0,0,0" Padding="10,5" Click="TabletCheckVisible_Click"
+                                               ToolTip="勾选当前筛选显示出来的全部作品"/>
+                                    <ui:Button x:Name="TabletClearCheckButton" Content="清空勾选" Margin="6,0,0,0" Padding="10,5" Click="TabletClearChecks_Click" IsEnabled="False"/>
+                                    <TextBlock x:Name="TabletFilterInfo" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                </StackPanel>
+                                <ui:TextBox x:Name="TabletSearchBox" Icon="{ui:SymbolIcon Search24}" PlaceholderText="搜索编号、标题、作者、批次或状态…"
+                                            ClearButtonEnabled="True" TextChanged="TabletFilter_Changed"/>
+                            </DockPanel>
                             <WrapPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,10,0,0">
-                                <ui:Button x:Name="TabletRender" Content="渲染并送回" Appearance="Primary" Icon="{ui:SymbolIcon PaintBrush24}" Margin="0,0,8,0" Click="TabletRender_Click"
+                                <ui:Button x:Name="TabletRender" Content="渲染并送回" Appearance="Primary" Icon="{ui:SymbolIcon PaintBrush24}" Margin="0,0,8,4" Click="TabletRender_Click"
                                            ToolTip="用 manga-translator-ui 的「导入翻译并渲染」把译文嵌进图里，然后写回 cbz，等平板取回"/>
-                                <ui:Button x:Name="TabletPack" Content="直接打包送回" Icon="{ui:SymbolIcon FolderZip24}" Margin="0,0,8,0" Click="TabletPack_Click"
+                                <ui:Button x:Name="TabletPack" Content="直接打包送回" Icon="{ui:SymbolIcon FolderZip24}" Margin="0,0,8,4" Click="TabletPack_Click"
                                            ToolTip="已经渲染好了：把 manga_translator_work\result 里的译图写回 cbz；译图不到原图 65% 时只保留译图"/>
-                                <ui:Button Content="重新识别原文" Icon="{ui:SymbolIcon ScanText24}" Margin="0,0,8,0" Click="TabletOcrAgain_Click"/>
-                                <ui:Button Content="打开翻译文件夹" Icon="{ui:SymbolIcon FolderOpen24}" Margin="0,0,8,0" Click="TabletOpenWork_Click"
+                                <ui:Button Content="重新识别原文" Icon="{ui:SymbolIcon ScanText24}" Margin="0,0,8,4" Click="TabletOcrAgain_Click"/>
+                                <ui:Button Content="复制导读提示词" Icon="{ui:SymbolIcon BookOpen24}" Margin="0,0,8,4" Click="TabletGuidePrompt_Click"
+                                           ToolTip="为勾选（或选中）的同作者/系列作品生成导读提示词，可在弹窗中微调书名与模板后复制"/>
+                                <ui:Button Content="打开翻译文件夹" Icon="{ui:SymbolIcon FolderOpen24}" Margin="0,0,8,4" Click="TabletOpenWork_Click"
                                            ToolTip="解压出的原图所在的文件夹（拖进 manga-translator-ui 翻译）"/>
-                                <ui:Button Content="打开作品文件夹" Icon="{ui:SymbolIcon Folder24}" Margin="0,0,8,0" Click="TabletOpenItem_Click"/>
-                                <ui:Button Content="移出列表" Icon="{ui:SymbolIcon Dismiss24}" Click="TabletRemove_Click"
-                                           ToolTip="只是不再显示，文件都留着"/>
+                                <ui:Button Content="打开作品文件夹" Icon="{ui:SymbolIcon Folder24}" Margin="0,0,8,4" Click="TabletOpenItem_Click"/>
+                                <ui:Button Content="移出列表" Icon="{ui:SymbolIcon Dismiss24}" Margin="0,0,0,4" Click="TabletRemove_Click"
+                                           ToolTip="只是移到「已移出记录」，文件都留着"/>
                             </WrapPanel>
                             <!-- 每行高度固定（MinRowHeight 比封面和最多三行状态加「停止」按钮都高），渲染时状态文字变长变短、
                                  「停止」按钮出现消失都不会改变行高；按像素滚动，不会在最后一行变高时按整行跳。
@@ -638,17 +665,32 @@
                                       VirtualizingPanel.ScrollUnit="Pixel">
                                 <DataGrid.ContextMenu>
                                     <ContextMenu>
+                                        <MenuItem Header="勾选同作者全部作品" Click="TabletCheckSameAuthor_Click"/>
+                                        <MenuItem Header="复制导读提示词…" Click="TabletGuidePrompt_Click"/>
+                                        <Separator/>
                                         <MenuItem Header="复制编号" Click="TabletCopyGid_Click"/>
                                         <MenuItem Header="复制标题" Click="TabletCopyTitle_Click"/>
                                         <MenuItem Header="复制「编号 标题」" Click="TabletCopyBoth_Click"/>
                                         <MenuItem Header="复制文件位置" Click="TabletCopyLocation_Click"/>
-                                        <MenuItem Header="复制提示词" Click="TabletRowPrompt_Click"/>
+                                        <MenuItem Header="复制翻译提示词" Click="TabletRowPrompt_Click"/>
                                         <Separator/>
                                         <MenuItem Header="打开翻译文件夹" Click="TabletOpenWork_Click"/>
                                         <MenuItem Header="打开作品文件夹" Click="TabletOpenItem_Click"/>
                                     </ContextMenu>
                                 </DataGrid.ContextMenu>
                                 <DataGrid.Columns>
+                                    <DataGridTemplateColumn Width="42" CanUserSort="False" CanUserResize="False">
+                                        <DataGridTemplateColumn.Header>
+                                            <CheckBox x:Name="TabletCheckAll" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                      Click="TabletCheckAll_Click" ToolTip="全选 / 取消全选当前筛选列表"/>
+                                        </DataGridTemplateColumn.Header>
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <CheckBox IsChecked="{Binding Checked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                          HorizontalAlignment="Center" VerticalAlignment="Center" Click="TabletCheck_Click"/>
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
                                     <DataGridTemplateColumn Header="封面" Width="88" CanUserSort="False">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
