@@ -15,6 +15,7 @@
   PUT  /api/items/{gid}/files/{name}      上传 {gid}.cbz、ComicInfo.xml（?folder=批次&dir=作品文件夹名&title=标题），边收边显示进度
   POST /api/items/{gid}/received          文件传完，开始解压
   GET  /api/items?gids=1,2                状态
+  GET  /api/ready                         所有已打包待取回的作品（不含已移出记录，供平板发现修正后重新打包的译本）
   GET  /api/items/{gid}/result            取回打包好的 cbz
   POST /api/items/{gid}/taken             平板已取回
   DELETE /api/items/{gid}                 平板撤销（文件留着，只是不再出现在列表里）
@@ -696,6 +697,9 @@ class Handler(BaseHTTPRequestHandler):
                                    "version": VERSION, "ocr": b.ocr})
         if parts == ["api", "folders"]:
             return self.send_json(b.folders())
+        if parts == ["api", "ready"] and method == "GET":
+            rows = [b.view(it) for it in b.sorted_items() if it.get("state") == "ready"]
+            return self.send_json({"items": rows})
         if parts == ["api", "items"] and method == "GET":
             gids = [g for g in q.get("gids", "").split(",") if is_gid(g)]
             rows = []
