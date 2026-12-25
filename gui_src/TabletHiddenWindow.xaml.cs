@@ -16,6 +16,7 @@ public partial class TabletHiddenWindow : FluentWindow
 {
 	private readonly Func<Task<List<TabletItem>>> _loadAsync;
 	private readonly Func<long[], Task<long[]>> _restoreAsync;
+	private readonly Action<TabletItem> _loadCover;
 	private readonly Action<TabletItem> _openWork;
 	private readonly Action<TabletItem> _openItem;
 	private readonly Action<string, string> _copyText;
@@ -26,12 +27,14 @@ public partial class TabletHiddenWindow : FluentWindow
 	public TabletHiddenWindow(
 		Func<Task<List<TabletItem>>> loadAsync,
 		Func<long[], Task<long[]>> restoreAsync,
+		Action<TabletItem> loadCover,
 		Action<TabletItem> openWork,
 		Action<TabletItem> openItem,
 		Action<string, string> copyText)
 	{
 		_loadAsync = loadAsync;
 		_restoreAsync = restoreAsync;
+		_loadCover = loadCover;
 		_openWork = openWork;
 		_openItem = openItem;
 		_copyText = copyText;
@@ -140,6 +143,14 @@ public partial class TabletHiddenWindow : FluentWindow
 	private void Filter_Changed(object sender, RoutedEventArgs e) => ApplyFilter();
 
 	private void HiddenGrid_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateSelectionState();
+
+	private void HiddenGrid_LoadingRow(object sender, DataGridRowEventArgs e)
+	{
+		if (e.Row.Item is TabletItem item && item.Cover == null)
+		{
+			_loadCover?.Invoke(item);
+		}
+	}
 
 	private async void Refresh_Click(object sender, RoutedEventArgs e) => await ReloadAsync();
 

@@ -36,9 +36,9 @@
 
         <Grid Grid.Row="2" Margin="24,0,24,0">
             <DataGrid x:Name="HiddenGrid" RowStyle="{StaticResource StableRow}" AutoGenerateColumns="False" IsReadOnly="True"
-                      HeadersVisibility="Column" CanUserAddRows="False" SelectionMode="Extended"
+                      HeadersVisibility="Column" CanUserAddRows="False" SelectionMode="Extended" MinRowHeight="100"
                       VirtualizingPanel.ScrollUnit="Pixel" SelectionChanged="HiddenGrid_SelectionChanged"
-                      MouseDoubleClick="HiddenGrid_DoubleClick">
+                      LoadingRow="HiddenGrid_LoadingRow" MouseDoubleClick="HiddenGrid_DoubleClick">
                 <DataGrid.ContextMenu>
                     <ContextMenu>
                         <MenuItem Header="恢复到列表" Click="Restore_Click"/>
@@ -52,6 +52,16 @@
                     </ContextMenu>
                 </DataGrid.ContextMenu>
                 <DataGrid.Columns>
+                    <DataGridTemplateColumn Header="封面" Width="80" CanUserSort="False">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <Border Width="64" Height="90" CornerRadius="4" ClipToBounds="True" Margin="2"
+                                        Background="{DynamicResource ControlFillColorSecondaryBrush}">
+                                    <Image Source="{Binding Cover}" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                </Border>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
                     <DataGridTemplateColumn Header="原画廊" Width="106" SortMemberPath="Gid">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>

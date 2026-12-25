@@ -4,10 +4,12 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Net.Http;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
@@ -152,7 +154,8 @@ public partial class MainWindow
 	/// <summary>封面缩略图按编号缓存；读不到的记下时间，过一会儿再试（可能还没解压）。</summary>
 	private static readonly Dictionary<long, ImageSource> TabletCovers = new Dictionary<long, ImageSource>();
 	private static readonly Dictionary<long, DateTime> TabletCoverMissed = new Dictionary<long, DateTime>();
-	private static readonly HashSet<long> TabletCoverLoading = new HashSet<long>();
+	private static readonly Dictionary<long, List<TabletItem>> TabletCoverWaiters = new Dictionary<long, List<TabletItem>>();
+	private static readonly SemaphoreSlim TabletCoverGate = new SemaphoreSlim(4, 4);
 	private static readonly string[] CoverExts = { ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp" };
 	private static readonly Regex TmpCrop = new Regex(@"^tmp-\d+-r\d+\.\w+$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
@@ -365,7 +368,7 @@ public partial class MainWindow
 		TabletBadgeText.Text = waiting.ToString();
 	}
 
-	/// <summary>封面用解压出的第一页（自然排序，避免短文件名广告页或尾页排到封面前面），在后台读成小图。</summary>
+	/// <summary>封面优先用解压出的第一页（自然排序），原图目录不在时回退读取 cbz 里的第一页，在后台读成小图。</summary>
 	private void LoadTabletCover(TabletItem item)
 	{
 		long gid = item.Gid;
@@ -375,55 +378,43 @@ public partial class MainWindow
 			return;
 		}
 		// 还在收、在解压：第一页可能只写了一半，等解压完再读
-		if (item.State is "receiving" or "extract_queued" or "extracting" || TabletCoverLoading.Contains(gid)
+		if (item.State is "receiving" or "extract_queued" or "extracting"
 			|| (TabletCoverMissed.TryGetValue(gid, out DateTime missed) && DateTime.Now - missed < TimeSpan.FromSeconds(30)))
 		{
 			return;
 		}
+		if (TabletCoverWaiters.TryGetValue(gid, out List<TabletItem> waiters))
+		{
+			if (!waiters.Contains(item))
+			{
+				waiters.Add(item);
+			}
+			return;
+		}
+		TabletCoverWaiters[gid] = new List<TabletItem> { item };
 		string dir = item.Location;
-		TabletCoverLoading.Add(gid);
+		string cbz = (!string.IsNullOrEmpty(_gs.Root) && !string.IsNullOrEmpty(item.Folder) && !string.IsNullOrEmpty(item.Dir))
+			? Path.Combine(_gs.Root, item.Folder, item.Dir, gid + ".cbz")
+			: null;
 		Task.Run(delegate
 		{
 			ImageSource image = null;
+			TabletCoverGate.Wait();
 			try
 			{
-				if (Directory.Exists(dir))
-				{
-					foreach (string file in Directory.EnumerateFiles(dir)
-						.Where(f =>
-						{
-							string name = Path.GetFileName(f);
-							return CoverExts.Contains(Path.GetExtension(f).ToLowerInvariant()) && !name.StartsWith(".") && !TmpCrop.IsMatch(name);
-						})
-						.OrderBy(f => Path.GetFileName(f), NaturalComparer.Instance)
-						.Take(3))
-					{
-						try
-						{
-							BitmapImage bmp = new BitmapImage();
-							bmp.BeginInit();
-							bmp.CacheOption = BitmapCacheOption.OnLoad;
-							bmp.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
-							bmp.DecodePixelWidth = 144;
-							bmp.UriSource = new Uri(file);
-							bmp.EndInit();
-							bmp.Freeze();
-							image = bmp;
-							break;
-						}
-						catch (Exception)
-						{
-							// 这张读不了（比如系统没有 webp 解码器）：换下一张
-						}
-					}
-				}
+				image = DecodeCoverFromDir(dir) ?? DecodeCoverFromCbz(cbz);
 			}
 			catch (Exception)
 			{
 			}
+			finally
+			{
+				TabletCoverGate.Release();
+			}
 			Dispatcher.BeginInvoke(new Action(delegate
 			{
-				TabletCoverLoading.Remove(gid);
+				TabletCoverWaiters.TryGetValue(gid, out List<TabletItem> targets);
+				TabletCoverWaiters.Remove(gid);
 				if (image == null)
 				{
 					TabletCoverMissed[gid] = DateTime.Now;
@@ -431,12 +422,102 @@ public partial class MainWindow
 				}
 				TabletCovers[gid] = image;
 				TabletCoverMissed.Remove(gid);
+				if (targets != null)
+				{
+					foreach (TabletItem it in targets)
+					{
+						it.Cover = image;
+					}
+				}
 				foreach (TabletItem it in _tablet.Where(i => i.Gid == gid))
 				{
 					it.Cover = image;
 				}
 			}));
 		});
+	}
+
+	private static bool IsCoverName(string name)
+	{
+		if (string.IsNullOrEmpty(name))
+		{
+			return false;
+		}
+		string file = Path.GetFileName(name.Replace('\\', '/'));
+		return CoverExts.Contains(Path.GetExtension(file).ToLowerInvariant()) && !file.StartsWith(".") && !TmpCrop.IsMatch(file);
+	}
+
+	private static ImageSource DecodeCoverFromDir(string dir)
+	{
+		if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+		{
+			return null;
+		}
+		foreach (string file in Directory.EnumerateFiles(dir)
+			.Where(f => IsCoverName(Path.GetFileName(f)))
+			.OrderBy(f => Path.GetFileName(f), NaturalComparer.Instance)
+			.Take(3))
+		{
+			try
+			{
+				BitmapImage bmp = new BitmapImage();
+				bmp.BeginInit();
+				bmp.CacheOption = BitmapCacheOption.OnLoad;
+				bmp.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+				bmp.DecodePixelWidth = 144;
+				bmp.UriSource = new Uri(file);
+				bmp.EndInit();
+				bmp.Freeze();
+				return bmp;
+			}
+			catch (Exception)
+			{
+				// 这张读不了（比如系统没有 webp 解码器）：换下一张
+			}
+		}
+		return null;
+	}
+
+	private static ImageSource DecodeCoverFromCbz(string cbz)
+	{
+		if (string.IsNullOrEmpty(cbz) || !File.Exists(cbz))
+		{
+			return null;
+		}
+		try
+		{
+			using FileStream fs = new FileStream(cbz, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+			using ZipArchive zip = new ZipArchive(fs, ZipArchiveMode.Read);
+			foreach (ZipArchiveEntry entry in zip.Entries
+				.Where(e => !string.IsNullOrEmpty(e.Name) && IsCoverName(e.FullName))
+				.OrderBy(e => e.FullName, NaturalComparer.Instance)
+				.Take(3))
+			{
+				try
+				{
+					using Stream es = entry.Open();
+					using MemoryStream ms = new MemoryStream();
+					es.CopyTo(ms);
+					ms.Position = 0;
+					BitmapImage bmp = new BitmapImage();
+					bmp.BeginInit();
+					bmp.CacheOption = BitmapCacheOption.OnLoad;
+					bmp.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+					bmp.DecodePixelWidth = 144;
+					bmp.StreamSource = ms;
+					bmp.EndInit();
+					bmp.Freeze();
+					return bmp;
+				}
+				catch (Exception)
+				{
+				}
+			}
+		}
+		catch (Exception)
+		{
+		}
+		return null;
 	}
 
 	/// <summary>识别开关下面：manga-translator-ui 找到没有，打开了却用不了时说清楚。</summary>
@@ -849,6 +930,7 @@ public partial class MainWindow
 		TabletHiddenWindow dlg = new TabletHiddenWindow(
 			LoadTabletHiddenAsync,
 			RestoreTabletHiddenAsync,
+			LoadTabletCover,
 			it => OpenTabletPath(Path.Combine(_gs.Root, it.Folder, it.Gid.ToString())),
 			it => OpenTabletPath(Path.Combine(_gs.Root, it.Folder, it.Dir)),
 			CopyTabletText)
