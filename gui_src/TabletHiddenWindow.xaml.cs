@@ -288,6 +288,12 @@ public partial class TabletHiddenWindow : FluentWindow
 				ApplyFilter();
 				SummaryText.Text = $"已恢复 {restored.Length} 条记录到「平板收发」列表。" + (_all.Count > 0 ? $"还剩 {_all.Count} 条已移出记录。" : "");
 			}
+			else
+			{
+				_all = await _loadAsync() ?? new List<TabletItem>();
+				ApplyFilter();
+				SummaryText.Text = "未恢复任何记录（可能已在列表中或收发服务未响应），已刷新最新状态。";
+			}
 		}
 		catch (Exception ex)
 		{
@@ -325,6 +331,12 @@ public partial class TabletHiddenWindow : FluentWindow
 				_all.RemoveAll(i => set.Contains(i.Gid));
 				ApplyFilter();
 				SummaryText.Text = $"已彻底清除 {purged.Length} 条记录（本地文件未改动）。" + (_all.Count > 0 ? $"还剩 {_all.Count} 条已移出记录。" : "");
+			}
+			else
+			{
+				_all = await _loadAsync() ?? new List<TabletItem>();
+				ApplyFilter();
+				SummaryText.Text = "未清除任何记录（可能已恢复或已删除），已刷新最新状态。";
 			}
 		}
 		catch (Exception ex)

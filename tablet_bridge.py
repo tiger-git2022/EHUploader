@@ -27,6 +27,7 @@ manga-translator-ui 不加 --overwrite 时会跳过已经有结果的页；渲�
 from __future__ import annotations
 
 import argparse
+import ctypes
 import hmac
 import json
 import os
@@ -978,12 +979,42 @@ def discovery(bridge: Bridge) -> None:
             time.sleep(1)
 
 
+class ExclusiveHTTPServer(ThreadingHTTPServer):
+    """Windows 下禁止两个 tablet_bridge 同时绑定同一个端口互相抢请求。"""
+    allow_reuse_address = False
+
+    def server_bind(self) -> None:
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def watch_parent(ppid: int) -> None:
+    """监控父进程 EHUploader.exe：哪怕它被强杀或崩溃，这里也立刻退出释放端口，不留孤儿进程。"""
+    if os.name != "nt" or ppid <= 0:
+        return
+    SYNCHRONIZE = 0x00100000
+    INFINITE = 0xFFFFFFFF
+    k32 = ctypes.windll.kernel32
+    handle = k32.OpenProcess(SYNCHRONIZE, False, ppid)
+    if not handle:
+        os._exit(0)
+    try:
+        k32.WaitForSingleObject(handle, INFINITE)
+    finally:
+        k32.CloseHandle(handle)
+    os._exit(0)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="平板收发：接收 EhViewer 发来的漫画，翻译后打包等平板取回")
     ap.add_argument("--root", required=True, help="漫画根目录（下面是日期批次文件夹）")
     ap.add_argument("--port", type=int, default=38765)
     ap.add_argument("--ocr", action="store_true", help="解压后用 manga-translator-ui 自动识别原文")
+    ap.add_argument("--parent-pid", type=int, default=0, help="父进程 PID（退出时自动结束本服务）")
     args = ap.parse_args()
+    if args.parent_pid > 0:
+        threading.Thread(target=watch_parent, args=(args.parent_pid,), daemon=True).start()
     root = Path(args.root)
     if not root.is_dir():
         emit("fatal", text=f"漫画根目录不存在：{root}")
@@ -991,7 +1022,7 @@ def main() -> None:
     bridge = Bridge(root, args.port, args.ocr)
     Handler.bridge = bridge
     try:
-        server = ThreadingHTTPServer(("0.0.0.0", args.port), Handler)
+        server = ExclusiveHTTPServer(("0.0.0.0", args.port), Handler)
     except OSError as e:
         emit("fatal", text=f"端口 {args.port} 打不开（可能已经有一个在运行）：{e}")
         sys.exit(1)

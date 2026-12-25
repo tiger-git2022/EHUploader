@@ -232,7 +232,7 @@ public partial class MainWindow
 			UpdateTabletStatus();
 			return;
 		}
-		List<string> args = new List<string> { "--root", _gs.Root, "--port", _gs.TabletPort.ToString() };
+		List<string> args = new List<string> { "--root", _gs.Root, "--port", _gs.TabletPort.ToString(), "--parent-pid", Process.GetCurrentProcess().Id.ToString() };
 		if (_gs.TabletOcr)
 		{
 			args.Add("--ocr");
@@ -1132,7 +1132,7 @@ public partial class MainWindow
 			HashSet<long> restoredSet = new HashSet<long>(restored);
 			TabletGrid.SelectedItems.Clear();
 			TabletItem first = null;
-			foreach (TabletItem it in _tablet)
+			foreach (TabletItem it in VisibleTabletItems())
 			{
 				if (restoredSet.Contains(it.Gid))
 				{
