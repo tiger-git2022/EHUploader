@@ -76,7 +76,12 @@ public partial class TabletHiddenWindow : FluentWindow
 	{
 		string q = (SearchBox.Text ?? "").Trim();
 		bool onlyExisting = OnlyExistingCheck.IsChecked == true;
+		bool hideTaken = HideTakenCheck.IsChecked == true;
 		IEnumerable<TabletItem> rows = _all;
+		if (hideTaken)
+		{
+			rows = rows.Where(i => !string.Equals(i.State, "taken", StringComparison.OrdinalIgnoreCase));
+		}
 		if (onlyExisting)
 		{
 			rows = rows.Where(i => i.HasAnyFile);

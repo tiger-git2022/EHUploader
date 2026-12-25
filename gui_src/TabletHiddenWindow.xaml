@@ -23,8 +23,12 @@
         <StackPanel Grid.Row="1" Margin="24,4,24,10">
             <TextBlock x:Name="SummaryText" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
             <DockPanel Margin="0,10,0,0">
-                <CheckBox x:Name="OnlyExistingCheck" DockPanel.Dock="Right" Content="只看本地仍有文件" VerticalAlignment="Center" Margin="12,0,0,0"
-                          Click="Filter_Changed"/>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                    <CheckBox x:Name="HideTakenCheck" Content="隐藏平板已取回" VerticalAlignment="Center" Margin="0,0,12,0"
+                              Click="Filter_Changed" ToolTip="不显示状态为「平板已取回」的记录"/>
+                    <CheckBox x:Name="OnlyExistingCheck" Content="只看本地仍有文件" VerticalAlignment="Center"
+                              Click="Filter_Changed"/>
+                </StackPanel>
                 <ui:TextBox x:Name="SearchBox" Icon="{ui:SymbolIcon Search24}" PlaceholderText="搜索编号、标题、批次文件夹或状态…"
                             ClearButtonEnabled="True" TextChanged="SearchBox_TextChanged"/>
             </DockPanel>
