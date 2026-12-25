@@ -640,6 +640,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
@@ -789,10 +791,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(409, "还没打包好")
             cbz = b.paths(it)[1]
             size = cbz.stat().st_size
+            self.close_connection = True
             self.send_response(200)
             self.send_header("Content-Type", "application/vnd.comicbook+zip")
             self.send_header("Content-Length", str(size))
             self.send_header("X-Pages", str(it.get("pages") or 0))
+            self.send_header("Connection", "close")
             self.end_headers()
             # 边发边在列表里显示进度（和接收时一样，半秒更新一次，不写文件）
             ready = it.get("message")
@@ -807,7 +811,9 @@ class Handler(BaseHTTPRequestHandler):
                             shown = time.monotonic()
                             b.state.update(gid, save=False, message=f"{device} 正在取回 {human_size(done)}/{human_size(size)}（{done * 100 // max(size, 1)}%）")
                             b.changed()
-            except OSError:   # 平板断开了：恢复原来的提示，它下次会重新取
+                self.wfile.flush()
+            except OSError as e:   # 平板断开了：恢复原来的提示，它下次会重新取
+                log(f"{gid} {device} 取回中断（{human_size(done)}/{human_size(size)}）：{e}")
                 b.state.update(gid, message=f"{device} 取回中断了，平板会再来取" if done else ready)
                 b.changed()
                 raise
