@@ -64,15 +64,27 @@
                     </ContextMenu>
                 </DataGrid.ContextMenu>
                 <DataGrid.Columns>
-                    <DataGridTemplateColumn Width="42" CanUserSort="False" CanUserResize="False">
+                    <DataGridTemplateColumn Width="48" CanUserSort="False" CanUserResize="False">
+                        <DataGridTemplateColumn.HeaderStyle>
+                            <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource {x:Type DataGridColumnHeader}}">
+                                <Setter Property="Padding" Value="4,0"/>
+                                <Setter Property="HorizontalContentAlignment" Value="Center"/>
+                            </Style>
+                        </DataGridTemplateColumn.HeaderStyle>
+                        <DataGridTemplateColumn.CellStyle>
+                            <Style TargetType="DataGridCell" BasedOn="{StaticResource {x:Type DataGridCell}}">
+                                <Setter Property="Padding" Value="4,0"/>
+                                <Setter Property="HorizontalContentAlignment" Value="Center"/>
+                            </Style>
+                        </DataGridTemplateColumn.CellStyle>
                         <DataGridTemplateColumn.Header>
-                            <CheckBox x:Name="CheckAllBox" HorizontalAlignment="Center" VerticalAlignment="Center"
+                            <CheckBox x:Name="CheckAllBox" MinWidth="0" Padding="0" HorizontalAlignment="Center" VerticalAlignment="Center"
                                       Click="CheckAll_Click" ToolTip="全选 / 取消全选当前筛选列表"/>
                         </DataGridTemplateColumn.Header>
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <CheckBox IsChecked="{Binding Checked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                          HorizontalAlignment="Center" VerticalAlignment="Center" Click="RowCheck_Click"/>
+                                          MinWidth="0" Padding="0" HorizontalAlignment="Center" VerticalAlignment="Center" Click="RowCheck_Click"/>
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
@@ -86,11 +98,11 @@
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-                    <DataGridTemplateColumn Header="原画廊" Width="106" SortMemberPath="Gid">
+                    <DataGridTemplateColumn Header="原画廊" Width="124" SortMemberPath="Gid">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <StackPanel VerticalAlignment="Center" Margin="0,4">
-                                    <TextBlock Text="{Binding Gid}"/>
+                                    <TextBlock Text="{Binding Gid}" TextWrapping="Wrap"/>
                                     <TextBlock Text="{Binding PagesText}" Visibility="{Binding PagesVisibility}"
                                                Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12" Margin="0,2,0,0"/>
                                 </StackPanel>

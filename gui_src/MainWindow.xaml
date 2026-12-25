@@ -679,15 +679,27 @@
                                     </ContextMenu>
                                 </DataGrid.ContextMenu>
                                 <DataGrid.Columns>
-                                    <DataGridTemplateColumn Width="42" CanUserSort="False" CanUserResize="False">
+                                    <DataGridTemplateColumn Width="48" CanUserSort="False" CanUserResize="False">
+                                        <DataGridTemplateColumn.HeaderStyle>
+                                            <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource {x:Type DataGridColumnHeader}}">
+                                                <Setter Property="Padding" Value="4,0"/>
+                                                <Setter Property="HorizontalContentAlignment" Value="Center"/>
+                                            </Style>
+                                        </DataGridTemplateColumn.HeaderStyle>
+                                        <DataGridTemplateColumn.CellStyle>
+                                            <Style TargetType="DataGridCell" BasedOn="{StaticResource {x:Type DataGridCell}}">
+                                                <Setter Property="Padding" Value="4,0"/>
+                                                <Setter Property="HorizontalContentAlignment" Value="Center"/>
+                                            </Style>
+                                        </DataGridTemplateColumn.CellStyle>
                                         <DataGridTemplateColumn.Header>
-                                            <CheckBox x:Name="TabletCheckAll" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                            <CheckBox x:Name="TabletCheckAll" MinWidth="0" Padding="0" HorizontalAlignment="Center" VerticalAlignment="Center"
                                                       Click="TabletCheckAll_Click" ToolTip="全选 / 取消全选当前筛选列表"/>
                                         </DataGridTemplateColumn.Header>
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
                                                 <CheckBox IsChecked="{Binding Checked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                          HorizontalAlignment="Center" VerticalAlignment="Center" Click="TabletCheck_Click"/>
+                                                          MinWidth="0" Padding="0" HorizontalAlignment="Center" VerticalAlignment="Center" Click="TabletCheck_Click"/>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
@@ -698,15 +710,15 @@
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
-                                    <DataGridTemplateColumn Header="原画廊" Width="120" SortMemberPath="Gid">
+                                    <DataGridTemplateColumn Header="原画廊" Width="136" SortMemberPath="Gid">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <!-- 页数放在编号下面一行，不另加列 -->
+                                                <!-- 页数放在编号下面一行，长负数编号自动换行且不挤掉复制按钮 -->
                                                 <StackPanel VerticalAlignment="Center">
-                                                    <StackPanel Orientation="Horizontal">
-                                                        <TextBlock Text="{Binding Gid}" VerticalAlignment="Center"/>
-                                                        <ui:Button Icon="{ui:SymbolIcon Copy24}" Appearance="Transparent" Padding="4" Margin="4,0,0,0" VerticalAlignment="Center" Click="TabletCopyGid_Click" ToolTip="复制编号"/>
-                                                    </StackPanel>
+                                                    <DockPanel>
+                                                        <ui:Button DockPanel.Dock="Right" Icon="{ui:SymbolIcon Copy24}" Appearance="Transparent" Padding="4" Margin="4,0,0,0" VerticalAlignment="Center" Click="TabletCopyGid_Click" ToolTip="复制编号"/>
+                                                        <TextBlock Text="{Binding Gid}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                                    </DockPanel>
                                                     <TextBlock Text="{Binding PagesText}" Visibility="{Binding PagesVisibility}" Style="{StaticResource Muted}" Margin="0,2,0,0"/>
                                                 </StackPanel>
                                             </DataTemplate>
@@ -722,7 +734,7 @@
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
-                                    <DataGridTemplateColumn Header="状态" Width="220" SortMemberPath="StateText">
+                                    <DataGridTemplateColumn Header="状态" Width="205" SortMemberPath="StateText">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
                                                 <StackPanel Margin="0,4" VerticalAlignment="Center">
@@ -736,7 +748,7 @@
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
-                                    <DataGridTemplateColumn Header="文件位置" Width="260" SortMemberPath="Location">
+                                    <DataGridTemplateColumn Header="文件位置" Width="236" SortMemberPath="Location">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
                                                 <DockPanel>
