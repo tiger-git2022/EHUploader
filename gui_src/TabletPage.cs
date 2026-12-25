@@ -53,6 +53,31 @@ public sealed class TabletItem : INotifyPropertyChanged
 	public string Message { get; set; }
 	public int Pages { get; set; }
 	public int Translated { get; set; }
+	public string Received { get; set; }
+	public string Updated { get; set; }
+	public bool HasWork { get; set; }
+	public bool HasCbz { get; set; }
+	public bool HasAnyFile => HasWork || HasCbz;
+	public string LocalFilesText => (HasWork, HasCbz) switch
+	{
+		(true, true) => "原图与 cbz 均在",
+		(true, false) => "仅有原图文件夹",
+		(false, true) => "仅有 cbz 文件",
+		_ => "本地文件不在原路径",
+	};
+	public string SortTime => !string.IsNullOrEmpty(Updated) ? Updated : (Received ?? "");
+	public string TimeText => FormatTime(SortTime);
+	public string TimeToolTip => $"接收：{FormatTime(Received)}\n更新：{FormatTime(Updated)}";
+
+	private static string FormatTime(string iso)
+	{
+		if (string.IsNullOrWhiteSpace(iso))
+		{
+			return "";
+		}
+		string s = iso.Replace('T', ' ');
+		return s.Length >= 16 ? s.Substring(0, 16) : s;
+	}
 	/// <summary>封面：解压出的第一页缩略图，后台读好后才填上。</summary>
 	public ImageSource Cover
 	{
@@ -104,6 +129,10 @@ public sealed class TabletItem : INotifyPropertyChanged
 		Message = Json.Str(d, "message"),
 		Pages = (int)Json.Num(d, "pages"),
 		Translated = (int)(Json.Has(d, "translated_now") ? Json.Num(d, "translated_now") : Json.Num(d, "translated")),
+		Received = Json.Str(d, "received"),
+		Updated = Json.Str(d, "updated"),
+		HasWork = Json.Bool(d, "has_work"),
+		HasCbz = Json.Bool(d, "has_cbz"),
 	};
 }
 
@@ -254,6 +283,10 @@ public partial class MainWindow
 				_tabletCode = Json.Str(ev, "code");
 				break;
 			case "tablet_items":
+				if (Json.Has(ev, "hidden_count"))
+				{
+					_tabletHiddenCount = (int)Json.Num(ev, "hidden_count");
+				}
 				SetTabletItems(Json.List(ev, "items").OfType<Dictionary<string, object>>());
 				break;
 			case "tablet_notice":
@@ -469,6 +502,10 @@ public partial class MainWindow
 				+ (_tabletOnline.Length > 0 ? " · 在线：" + string.Join("、", _tabletOnline) : "");
 		}
 		TabletBarIcon.Symbol = _tabletError != null ? Wpf.Ui.Controls.SymbolRegular.Warning24 : Wpf.Ui.Controls.SymbolRegular.Tablet24;
+		if (TabletHiddenButton != null)
+		{
+			TabletHiddenButton.Content = _tabletHiddenCount > 0 ? $"已移出记录 ({_tabletHiddenCount})" : "已移出记录";
+		}
 	}
 
 	/// <summary>顶上的「收发设置」：跳到「设置」页的「平板收发」一节。</summary>
@@ -487,6 +524,7 @@ public partial class MainWindow
 
 	private string[] _tabletOnline = new string[0];
 	private int _tabletPaired;
+	private int _tabletHiddenCount;
 	private Task<bool> _tabletRefreshTask;
 
 	private void TabletRefresh() => _ = TabletRefreshAsync();
@@ -513,6 +551,7 @@ public partial class MainWindow
 			Dictionary<string, object> d = Json.Parse(text);
 			_tabletOnline = Json.List(d, "online").Select(x => x?.ToString()).Distinct().ToArray();
 			_tabletPaired = (int)Json.Num(d, "paired");
+			_tabletHiddenCount = (int)Json.Num(d, "hidden_count");
 			_tabletCode = Json.Str(d, "code");
 			SetTabletItems(Json.List(d, "items").OfType<Dictionary<string, object>>());
 			UpdateTabletStatus();
@@ -571,6 +610,7 @@ public partial class MainWindow
 		else
 		{
 			_tablet.Clear();
+			_tabletHiddenCount = 0;
 			TabletBadge.Visibility = Visibility.Collapsed;
 		}
 		UpdateTabletStatus();
@@ -741,8 +781,81 @@ public partial class MainWindow
 		List<TabletItem> sel = SelectedTablet();
 		if (sel.Count > 0 && await TabletPost("remove", new Dictionary<string, object> { ["gids"] = sel.Select(i => i.Gid).ToArray() }))
 		{
-			FooterStatus.Text = $"已移出 {sel.Count} 本（文件都还在）";
+			FooterStatus.Text = $"已移出 {sel.Count} 本（文件都还在，可在右上角「已移出记录」里恢复）";
 		}
+		TabletRefresh();
+	}
+
+	private async Task<List<TabletItem>> LoadTabletHiddenAsync()
+	{
+		string text = await TabletHttp.GetStringAsync(TabletLocal + "hidden");
+		Dictionary<string, object> d = Json.Parse(text);
+		List<TabletItem> list = new List<TabletItem>();
+		foreach (Dictionary<string, object> row in Json.List(d, "items").OfType<Dictionary<string, object>>())
+		{
+			TabletItem item = TabletItem.FromJson(row);
+			item.Location = Path.Combine(_gs.Root ?? "", item.Folder ?? "", item.Gid.ToString());
+			list.Add(item);
+		}
+		_tabletHiddenCount = list.Count;
+		UpdateTabletStatus();
+		return list;
+	}
+
+	private async Task<long[]> RestoreTabletHiddenAsync(long[] gids)
+	{
+		if (gids == null || gids.Length == 0)
+		{
+			return Array.Empty<long>();
+		}
+		Dictionary<string, object> res = await TabletPostJson("restore", new Dictionary<string, object> { ["gids"] = gids });
+		if (res == null)
+		{
+			return Array.Empty<long>();
+		}
+		long[] restored = Json.List(res, "restored")
+			.Select(x => Convert.ToInt64(x, System.Globalization.CultureInfo.InvariantCulture))
+			.ToArray();
+		if (restored.Length > 0)
+		{
+			await TabletRefreshAsync();
+			HashSet<long> restoredSet = new HashSet<long>(restored);
+			TabletGrid.SelectedItems.Clear();
+			TabletItem first = null;
+			foreach (TabletItem it in _tablet)
+			{
+				if (restoredSet.Contains(it.Gid))
+				{
+					TabletGrid.SelectedItems.Add(it);
+					first ??= it;
+				}
+			}
+			if (first != null)
+			{
+				TabletGrid.ScrollIntoView(first);
+			}
+			FooterStatus.Text = $"已恢复 {restored.Length} 条平板记录到列表";
+		}
+		return restored;
+	}
+
+	private void TabletHidden_Click(object sender, RoutedEventArgs e)
+	{
+		if (_tabletBackend == null || !_tabletBackend.Running)
+		{
+			MessageBox.Show(this, "平板收发服务没有在运行，请先在「收发设置」里打开开关后再查看或恢复已移出记录。", "已移出记录");
+			return;
+		}
+		TabletHiddenWindow dlg = new TabletHiddenWindow(
+			LoadTabletHiddenAsync,
+			RestoreTabletHiddenAsync,
+			it => OpenTabletPath(Path.Combine(_gs.Root, it.Folder, it.Gid.ToString())),
+			it => OpenTabletPath(Path.Combine(_gs.Root, it.Folder, it.Dir)),
+			CopyTabletText)
+		{
+			Owner = this,
+		};
+		dlg.ShowDialog();
 		TabletRefresh();
 	}
 

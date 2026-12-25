@@ -18,7 +18,7 @@
   GET  /api/items/{gid}/result            取回打包好的 cbz
   POST /api/items/{gid}/taken             平板已取回
   DELETE /api/items/{gid}                 平板撤销（文件留着，只是不再出现在列表里）
-  /local/*                                只接受本机（EXE 界面）的请求：列表、渲染、打包送回、停止、移出列表、换配对码
+  /local/*                                只接受本机（EXE 界面）的请求：列表、已移出记录、恢复、渲染、打包送回、停止、移出列表、换配对码
 
 识别原文和渲染可以中途停止（或程序关掉时被打断），下次再点同一个按钮从没做完的页接着做：
 manga-translator-ui 不加 --overwrite 时会跳过已经有结果的页；渲染每页单独一批（batch_size=1），做完一页就落盘。
@@ -286,6 +286,19 @@ class Bridge:
             out["translated_now"] = len(self.result_images(it))
         return out
 
+    def hidden_view(self, it: dict) -> dict:
+        """已移出记录里的一条：附带接收时间以及原图文件夹、cbz 是否还在磁盘上。"""
+        out = self.view(it)
+        out["received"] = it.get("received")
+        if it.get("folder") and it.get("dir"):
+            _, cbz, work = self.paths(it)
+            out["has_work"] = work.is_dir()
+            out["has_cbz"] = cbz.is_file()
+        else:
+            out["has_work"] = False
+            out["has_cbz"] = False
+        return out
+
     def folders(self) -> dict:
         today = datetime.now().strftime("%Y-%m-%d")
         rows = []
@@ -339,12 +352,19 @@ class Bridge:
                 self.state.update(gid, state="error", message=f"{what}失败：{e}")
             self.changed()
 
+    def hidden_count(self) -> int:
+        return sum(1 for it in self.state.items.values() if it.get("hidden"))
+
     def changed(self) -> None:
-        emit("tablet_items", items=[self.view(it) for it in self.sorted_items()])
+        emit("tablet_items", items=[self.view(it) for it in self.sorted_items()], hidden_count=self.hidden_count())
 
     def sorted_items(self) -> list[dict]:
         items = [it for it in self.state.items.values() if not it.get("hidden")]
         return sorted(items, key=lambda it: it.get("received", ""), reverse=True)
+
+    def hidden_items(self) -> list[dict]:
+        items = [it for it in self.state.items.values() if it.get("hidden")]
+        return sorted(items, key=lambda it: it.get("updated") or it.get("received") or "", reverse=True)
 
     def extract(self, it: dict) -> None:
         gid = str(it["gid"])
@@ -814,7 +834,26 @@ class Handler(BaseHTTPRequestHandler):
         b = self.bridge
         if parts == ["items"]:
             return self.send_json({"items": [b.view(it) for it in b.sorted_items()], "code": b.code,
-                                   "online": b.online(), "paired": len(b.state.data["tokens"])})
+                                   "online": b.online(), "paired": len(b.state.data["tokens"]),
+                                   "hidden_count": b.hidden_count()})
+        if parts == ["hidden"] and method == "GET":
+            return self.send_json({"items": [b.hidden_view(it) for it in b.hidden_items()]})
+        if parts == ["restore"] and method == "POST":
+            gids = [str(g) for g in self.body_json().get("gids", [])]
+            restored = []
+            for g in gids:
+                it = b.state.item(g)
+                if not it or not it.get("hidden"):
+                    continue
+                kv = {"hidden": False}
+                if it.get("state") == "waiting" and (it.get("message") or "").endswith("撤销了"):
+                    kv["message"] = "等你翻译"
+                b.state.update(g, **kv)
+                restored.append(it["gid"])
+            if restored:
+                log(f"已从已移出记录恢复 {len(restored)} 本：{', '.join(map(str, restored))}")
+                b.changed()
+            return self.send_json({"ok": True, "restored": restored})
         if parts == ["newcode"] and method == "POST":
             b.new_code()
             return self.send_json({"code": b.code})
