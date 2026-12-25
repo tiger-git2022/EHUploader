@@ -24,7 +24,7 @@
             <TextBlock x:Name="SummaryText" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
             <DockPanel Margin="0,10,0,0">
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
-                    <ComboBox x:Name="LangFilter" Width="134" SelectedIndex="0" Margin="0,0,10,0" SelectionChanged="Filter_Changed"
+                    <ComboBox x:Name="LangFilter" Width="152" SelectedIndex="0" Margin="0,0,10,0" SelectionChanged="Filter_Changed"
                               ToolTip="按标题是否带有中国翻译 / 汉化 / Chinese（简繁英）标记筛选">
                         <ComboBoxItem Content="全部标题"/>
                         <ComboBoxItem Content="含汉化 / 中文"/>
@@ -64,19 +64,7 @@
                     </ContextMenu>
                 </DataGrid.ContextMenu>
                 <DataGrid.Columns>
-                    <DataGridTemplateColumn Width="48" CanUserSort="False" CanUserResize="False">
-                        <DataGridTemplateColumn.HeaderStyle>
-                            <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource {x:Type DataGridColumnHeader}}">
-                                <Setter Property="Padding" Value="4,0"/>
-                                <Setter Property="HorizontalContentAlignment" Value="Center"/>
-                            </Style>
-                        </DataGridTemplateColumn.HeaderStyle>
-                        <DataGridTemplateColumn.CellStyle>
-                            <Style TargetType="DataGridCell" BasedOn="{StaticResource {x:Type DataGridCell}}">
-                                <Setter Property="Padding" Value="4,0"/>
-                                <Setter Property="HorizontalContentAlignment" Value="Center"/>
-                            </Style>
-                        </DataGridTemplateColumn.CellStyle>
+                    <DataGridTemplateColumn Width="46" CanUserSort="False" CanUserResize="False">
                         <DataGridTemplateColumn.Header>
                             <CheckBox x:Name="CheckAllBox" MinWidth="0" Padding="0" HorizontalAlignment="Center" VerticalAlignment="Center"
                                       Click="CheckAll_Click" ToolTip="全选 / 取消全选当前筛选列表"/>
@@ -98,7 +86,7 @@
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-                    <DataGridTemplateColumn Header="原画廊" Width="124" SortMemberPath="Gid">
+                    <DataGridTemplateColumn Header="原画廊" Width="116" SortMemberPath="Gid">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <StackPanel VerticalAlignment="Center" Margin="0,4">
@@ -109,14 +97,14 @@
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-                    <DataGridTemplateColumn Header="标题" Width="*" SortMemberPath="Title">
+                    <DataGridTemplateColumn Header="标题" Width="2.3*" MinWidth="200" SortMemberPath="Title">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <TextBlock Text="{Binding Title}" ToolTip="{Binding Title}" TextWrapping="Wrap" Margin="0,4" VerticalAlignment="Center"/>
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-                    <DataGridTemplateColumn Header="状态" Width="200" SortMemberPath="StateText">
+                    <DataGridTemplateColumn Header="状态" Width="1.1*" MinWidth="140" SortMemberPath="StateText">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <TextBlock Text="{Binding StateText}" ToolTip="{Binding StateText}" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
@@ -124,7 +112,7 @@
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-                    <DataGridTemplateColumn Header="批次与本地文件" Width="196" SortMemberPath="Location">
+                    <DataGridTemplateColumn Header="批次与本地文件" Width="1.2*" MinWidth="150" SortMemberPath="Location">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <StackPanel Margin="0,4" VerticalAlignment="Center" ToolTip="{Binding Location}">

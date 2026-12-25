@@ -54,6 +54,7 @@ public partial class MainWindow : FluentWindow
 		_dir = FindScriptDir();
 		_settingsPath = Path.Combine(_dir, "eh_gui.json");
 		_gs = GuiSettings.Load(_settingsPath);
+		RestoreWindowBounds();
 		_backend = new Backend(Path.Combine(_dir, "eh_upload.py")) { Python = _gs.Python };
 		_pages = new FrameworkElement[] { PageWorks, PageProgress, PageHistory, PageMine, PageSettings, PageTablet };
 		_mineBackend = new Backend(_backend.Script);
@@ -81,7 +82,14 @@ public partial class MainWindow : FluentWindow
 			SaveGui();
 		};
 		ApplicationThemeManager.Changed += OnThemeChanged;
-		Closed += delegate { ApplicationThemeManager.Changed -= OnThemeChanged; };
+		SizeChanged += delegate { OnWindowBoundsChanged(); };
+		StateChanged += delegate { OnWindowBoundsChanged(); };
+		Closed += delegate
+		{
+			RememberWindowBounds();
+			SaveGui();
+			ApplicationThemeManager.Changed -= OnThemeChanged;
+		};
 		BackdropGuard.Attach(this, UpdateTint);
 		CloseToTray.IsChecked = _gs.CloseToTray;
 		InitTray();
@@ -1986,6 +1994,48 @@ public partial class MainWindow : FluentWindow
 		{
 			BrowserPath.Text = dlg.FileName;
 		}
+	}
+
+	private void RestoreWindowBounds()
+	{
+		if (_gs.WindowWidth >= MinWidth && _gs.WindowWidth <= SystemParameters.VirtualScreenWidth)
+		{
+			Width = _gs.WindowWidth;
+		}
+		if (_gs.WindowHeight >= MinHeight && _gs.WindowHeight <= SystemParameters.VirtualScreenHeight)
+		{
+			Height = _gs.WindowHeight;
+		}
+		if (_gs.WindowMaximized)
+		{
+			WindowState = WindowState.Maximized;
+		}
+	}
+
+	private void RememberWindowBounds()
+	{
+		if (!_ready || WindowState == WindowState.Minimized)
+		{
+			return;
+		}
+		_gs.WindowMaximized = WindowState == WindowState.Maximized;
+		Rect b = WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
+		if (b.Width >= MinWidth && b.Height >= MinHeight && !double.IsInfinity(b.Width) && !double.IsInfinity(b.Height))
+		{
+			_gs.WindowWidth = Math.Round(b.Width);
+			_gs.WindowHeight = Math.Round(b.Height);
+		}
+	}
+
+	private void OnWindowBoundsChanged()
+	{
+		if (!_ready)
+		{
+			return;
+		}
+		RememberWindowBounds();
+		_tintSave.Stop();
+		_tintSave.Start();
 	}
 
 	private void SaveGui()

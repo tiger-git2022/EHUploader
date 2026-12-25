@@ -629,7 +629,7 @@
                                         <ComboBoxItem Content="已打包待取回"/>
                                         <ComboBoxItem Content="待翻译 / 处理中"/>
                                     </ComboBox>
-                                    <ComboBox x:Name="TabletLangFilter" Width="136" Margin="6,0,0,0" SelectedIndex="0" SelectionChanged="TabletFilter_Changed"
+                                    <ComboBox x:Name="TabletLangFilter" Width="152" Margin="6,0,0,0" SelectedIndex="0" SelectionChanged="TabletFilter_Changed"
                                               ToolTip="按标题是否带有中国翻译 / 汉化 / Chinese（简繁英）标记筛选">
                                         <ComboBoxItem Content="全部标题"/>
                                         <ComboBoxItem Content="含汉化 / 中文"/>
@@ -644,17 +644,18 @@
                                             ClearButtonEnabled="True" TextChanged="TabletFilter_Changed"/>
                             </DockPanel>
                             <WrapPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,10,0,0">
-                                <ui:Button x:Name="TabletRender" Content="渲染并送回" Appearance="Primary" Icon="{ui:SymbolIcon PaintBrush24}" Margin="0,0,8,4" Click="TabletRender_Click"
+                                <ui:Button x:Name="TabletRender" Content="渲染并送回" Appearance="Primary" Icon="{ui:SymbolIcon PaintBrush24}" Padding="10,5" Margin="0,0,6,4" Click="TabletRender_Click"
                                            ToolTip="用 manga-translator-ui 的「导入翻译并渲染」把译文嵌进图里，然后写回 cbz，等平板取回"/>
-                                <ui:Button x:Name="TabletPack" Content="直接打包送回" Icon="{ui:SymbolIcon FolderZip24}" Margin="0,0,8,4" Click="TabletPack_Click"
+                                <ui:Button x:Name="TabletPack" Content="直接打包送回" Icon="{ui:SymbolIcon FolderZip24}" Padding="10,5" Margin="0,0,6,4" Click="TabletPack_Click"
                                            ToolTip="已经渲染好了：把 manga_translator_work\result 里的译图写回 cbz；译图不到原图 65% 时只保留译图"/>
-                                <ui:Button Content="重新识别原文" Icon="{ui:SymbolIcon ScanText24}" Margin="0,0,8,4" Click="TabletOcrAgain_Click"/>
-                                <ui:Button Content="复制导读提示词" Icon="{ui:SymbolIcon BookOpen24}" Margin="0,0,8,4" Click="TabletGuidePrompt_Click"
+                                <ui:Button Content="重新识别原文" Icon="{ui:SymbolIcon ScanText24}" Padding="10,5" Margin="0,0,6,4" Click="TabletOcrAgain_Click"/>
+                                <ui:Button Content="导读提示词" Icon="{ui:SymbolIcon BookOpen24}" Padding="10,5" Margin="0,0,6,4" Click="TabletGuidePrompt_Click"
                                            ToolTip="为勾选（或选中）的同作者/系列作品生成导读提示词，可在弹窗中微调书名与模板后复制"/>
-                                <ui:Button Content="打开翻译文件夹" Icon="{ui:SymbolIcon FolderOpen24}" Margin="0,0,8,4" Click="TabletOpenWork_Click"
-                                           ToolTip="解压出的原图所在的文件夹（拖进 manga-translator-ui 翻译）"/>
-                                <ui:Button Content="打开作品文件夹" Icon="{ui:SymbolIcon Folder24}" Margin="0,0,8,4" Click="TabletOpenItem_Click"/>
-                                <ui:Button Content="移出列表" Icon="{ui:SymbolIcon Dismiss24}" Margin="0,0,0,4" Click="TabletRemove_Click"
+                                <ui:Button Content="翻译目录" Icon="{ui:SymbolIcon FolderOpen24}" Padding="10,5" Margin="0,0,6,4" Click="TabletOpenWork_Click"
+                                           ToolTip="打开解压出的原图文件夹（拖进 manga-translator-ui 翻译）"/>
+                                <ui:Button Content="作品目录" Icon="{ui:SymbolIcon Folder24}" Padding="10,5" Margin="0,0,6,4" Click="TabletOpenItem_Click"
+                                           ToolTip="打开包含 cbz 压缩包的作品文件夹"/>
+                                <ui:Button Content="移出列表" Icon="{ui:SymbolIcon Dismiss24}" Padding="10,5" Margin="0,0,0,4" Click="TabletRemove_Click"
                                            ToolTip="只是移到「已移出记录」，文件都留着"/>
                             </WrapPanel>
                             <!-- 每行高度固定（MinRowHeight 比封面和最多三行状态加「停止」按钮都高），渲染时状态文字变长变短、
@@ -679,19 +680,7 @@
                                     </ContextMenu>
                                 </DataGrid.ContextMenu>
                                 <DataGrid.Columns>
-                                    <DataGridTemplateColumn Width="48" CanUserSort="False" CanUserResize="False">
-                                        <DataGridTemplateColumn.HeaderStyle>
-                                            <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource {x:Type DataGridColumnHeader}}">
-                                                <Setter Property="Padding" Value="4,0"/>
-                                                <Setter Property="HorizontalContentAlignment" Value="Center"/>
-                                            </Style>
-                                        </DataGridTemplateColumn.HeaderStyle>
-                                        <DataGridTemplateColumn.CellStyle>
-                                            <Style TargetType="DataGridCell" BasedOn="{StaticResource {x:Type DataGridCell}}">
-                                                <Setter Property="Padding" Value="4,0"/>
-                                                <Setter Property="HorizontalContentAlignment" Value="Center"/>
-                                            </Style>
-                                        </DataGridTemplateColumn.CellStyle>
+                                    <DataGridTemplateColumn Width="46" CanUserSort="False" CanUserResize="False">
                                         <DataGridTemplateColumn.Header>
                                             <CheckBox x:Name="TabletCheckAll" MinWidth="0" Padding="0" HorizontalAlignment="Center" VerticalAlignment="Center"
                                                       Click="TabletCheckAll_Click" ToolTip="全选 / 取消全选当前筛选列表"/>
@@ -703,38 +692,32 @@
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
-                                    <DataGridTemplateColumn Header="封面" Width="88" CanUserSort="False">
+                                    <DataGridTemplateColumn Header="封面" Width="82" CanUserSort="False">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <Image Source="{Binding Cover}" Width="72" Height="104" Stretch="Uniform" Margin="2" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                <Image Source="{Binding Cover}" Width="68" Height="98" Stretch="Uniform" Margin="2" RenderOptions.BitmapScalingMode="HighQuality"/>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
-                                    <DataGridTemplateColumn Header="原画廊" Width="136" SortMemberPath="Gid">
+                                    <DataGridTemplateColumn Header="原画廊" Width="106" SortMemberPath="Gid">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <!-- 页数放在编号下面一行，长负数编号自动换行且不挤掉复制按钮 -->
-                                                <StackPanel VerticalAlignment="Center">
-                                                    <DockPanel>
-                                                        <ui:Button DockPanel.Dock="Right" Icon="{ui:SymbolIcon Copy24}" Appearance="Transparent" Padding="4" Margin="4,0,0,0" VerticalAlignment="Center" Click="TabletCopyGid_Click" ToolTip="复制编号"/>
-                                                        <TextBlock Text="{Binding Gid}" TextWrapping="Wrap" VerticalAlignment="Center"/>
-                                                    </DockPanel>
+                                                <!-- 页数放在编号下面一行，长负数编号自动换行 -->
+                                                <StackPanel VerticalAlignment="Center" Margin="0,4">
+                                                    <TextBlock Text="{Binding Gid}" TextWrapping="Wrap"/>
                                                     <TextBlock Text="{Binding PagesText}" Visibility="{Binding PagesVisibility}" Style="{StaticResource Muted}" Margin="0,2,0,0"/>
                                                 </StackPanel>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
-                                    <DataGridTemplateColumn Header="标题" Width="*" SortMemberPath="Title">
+                                    <DataGridTemplateColumn Header="标题" Width="2.4*" MinWidth="200" SortMemberPath="Title">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <DockPanel>
-                                                    <ui:Button DockPanel.Dock="Right" Icon="{ui:SymbolIcon Copy24}" Appearance="Transparent" Padding="4" Margin="4,0,0,0" VerticalAlignment="Center" Click="TabletCopyTitle_Click" ToolTip="复制标题"/>
-                                                    <TextBlock Text="{Binding Title}" TextWrapping="Wrap" Margin="0,4" VerticalAlignment="Center"/>
-                                                </DockPanel>
+                                                <TextBlock Text="{Binding Title}" ToolTip="{Binding Title}" TextWrapping="Wrap" Margin="0,4" VerticalAlignment="Center"/>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
-                                    <DataGridTemplateColumn Header="状态" Width="205" SortMemberPath="StateText">
+                                    <DataGridTemplateColumn Header="状态" Width="1.1*" MinWidth="135" SortMemberPath="StateText">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
                                                 <StackPanel Margin="0,4" VerticalAlignment="Center">
@@ -748,17 +731,14 @@
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
-                                    <DataGridTemplateColumn Header="文件位置" Width="236" SortMemberPath="Location">
+                                    <DataGridTemplateColumn Header="文件位置" Width="1.3*" MinWidth="150" SortMemberPath="Location">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <DockPanel>
-                                                    <ui:Button DockPanel.Dock="Right" Icon="{ui:SymbolIcon Copy24}" Appearance="Transparent" Padding="4" Margin="4,0,0,0" VerticalAlignment="Center" Click="TabletCopyLocation_Click" ToolTip="复制文件位置"/>
-                                                    <TextBlock Text="{Binding Location}" TextWrapping="Wrap" Margin="0,4" VerticalAlignment="Center"/>
-                                                </DockPanel>
+                                                <TextBlock Text="{Binding Location}" ToolTip="{Binding Location}" TextWrapping="Wrap" Margin="0,4" VerticalAlignment="Center"/>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
-                                    <DataGridTemplateColumn Width="110">
+                                    <DataGridTemplateColumn Width="100">
                                         <DataGridTemplateColumn.Header>
                                             <StackPanel Orientation="Horizontal">
                                                 <TextBlock Text="提示词" VerticalAlignment="Center"/>

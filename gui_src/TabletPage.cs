@@ -1190,7 +1190,22 @@ public partial class MainWindow
 		{
 			Owner = this,
 		};
+		if (_gs.HiddenWidth >= dlg.MinWidth && _gs.HiddenWidth <= SystemParameters.VirtualScreenWidth)
+		{
+			dlg.Width = _gs.HiddenWidth;
+		}
+		if (_gs.HiddenHeight >= dlg.MinHeight && _gs.HiddenHeight <= SystemParameters.VirtualScreenHeight)
+		{
+			dlg.Height = _gs.HiddenHeight;
+		}
 		dlg.ShowDialog();
+		Rect hb = dlg.WindowState == WindowState.Normal ? new Rect(dlg.Left, dlg.Top, dlg.Width, dlg.Height) : dlg.RestoreBounds;
+		if (hb.Width >= dlg.MinWidth && hb.Height >= dlg.MinHeight && !double.IsInfinity(hb.Width) && !double.IsInfinity(hb.Height))
+		{
+			_gs.HiddenWidth = Math.Round(hb.Width);
+			_gs.HiddenHeight = Math.Round(hb.Height);
+			SaveGui();
+		}
 		TabletRefresh();
 	}
 

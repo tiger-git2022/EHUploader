@@ -589,6 +589,13 @@ public sealed class GuiSettings
 	public string TabletPrompt { get; set; }
 	/// <summary>平板收发「复制导读提示词」的模板；空的用 TabletPrompt.DefaultGuideTemplate。</summary>
 	public string TabletGuidePrompt { get; set; }
+	/// <summary>主窗口记住的宽高与最大化状态。</summary>
+	public double WindowWidth { get; set; }
+	public double WindowHeight { get; set; }
+	public bool WindowMaximized { get; set; }
+	/// <summary>「已移出记录」弹窗记住的宽高。</summary>
+	public double HiddenWidth { get; set; }
+	public double HiddenHeight { get; set; }
 
 	public static GuiSettings Load(string path)
 	{
