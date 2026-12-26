@@ -723,20 +723,109 @@ public partial class MainWindow : FluentWindow
 			FooterStatus.Text = "这一项是空的，没有可复制的内容";
 			return;
 		}
-		for (int i = 0; i < 5; i++)
+		if (TrySetClipboardText(text, out string err))
 		{
+			FooterStatus.Text = "已复制：" + (text.Length > 40 ? text.Substring(0, 40) + "…" : text);
+		}
+		else
+		{
+			FooterStatus.Text = "复制失败（剪贴板被其他程序占用）：" + err;
+		}
+	}
+
+	private const uint CfUnicodeText = 13;
+	private const uint GmemMoveable = 0x0002;
+
+	[DllImport("user32.dll", SetLastError = true)]
+	private static extern bool OpenClipboard(IntPtr hWndNewOwner);
+
+	[DllImport("user32.dll", SetLastError = true)]
+	private static extern bool CloseClipboard();
+
+	[DllImport("user32.dll", SetLastError = true)]
+	private static extern bool EmptyClipboard();
+
+	[DllImport("user32.dll", SetLastError = true)]
+	private static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
+
+	[DllImport("kernel32.dll", SetLastError = true)]
+	private static extern IntPtr GlobalAlloc(uint uFlags, UIntPtr dwBytes);
+
+	[DllImport("kernel32.dll", SetLastError = true)]
+	private static extern IntPtr GlobalLock(IntPtr hMem);
+
+	[DllImport("kernel32.dll", SetLastError = true)]
+	private static extern bool GlobalUnlock(IntPtr hMem);
+
+	[DllImport("kernel32.dll", SetLastError = true)]
+	private static extern IntPtr GlobalFree(IntPtr hMem);
+
+	/// <summary>
+	/// 直接用 Win32 OpenClipboard + SetClipboardData(CF_UNICODETEXT) 一次性写入文本，
+	/// 避免 WPF Clipboard.SetText 内部先 OleSetClipboard 再 OleFlushClipboard 时，
+	/// 被剪贴板历史/监听工具（Win+V、截图工具等）抢先打开剪贴板而误报 CLIPBRD_E_CANT_OPEN。
+	/// </summary>
+	private bool TrySetClipboardText(string text, out string error)
+	{
+		error = null;
+		byte[] bytes = Encoding.Unicode.GetBytes((text ?? "") + "\0");
+		IntPtr hwnd = new WindowInteropHelper(this).Handle;
+		int lastErr = 0;
+		for (int i = 0; i < 10; i++)
+		{
+			if (!OpenClipboard(hwnd))
+			{
+				lastErr = Marshal.GetLastWin32Error();
+				System.Threading.Thread.Sleep(25);
+				continue;
+			}
+			IntPtr hGlobal = IntPtr.Zero;
 			try
 			{
-				Clipboard.SetText(text);
-				FooterStatus.Text = "已复制：" + (text.Length > 40 ? text.Substring(0, 40) + "…" : text);
-				return;
+				if (!EmptyClipboard())
+				{
+					lastErr = Marshal.GetLastWin32Error();
+					continue;
+				}
+				hGlobal = GlobalAlloc(GmemMoveable, (UIntPtr)bytes.Length);
+				if (hGlobal == IntPtr.Zero)
+				{
+					lastErr = Marshal.GetLastWin32Error();
+					continue;
+				}
+				IntPtr ptr = GlobalLock(hGlobal);
+				if (ptr == IntPtr.Zero)
+				{
+					lastErr = Marshal.GetLastWin32Error();
+					continue;
+				}
+				try
+				{
+					Marshal.Copy(bytes, 0, ptr, bytes.Length);
+				}
+				finally
+				{
+					GlobalUnlock(hGlobal);
+				}
+				if (SetClipboardData(CfUnicodeText, hGlobal) != IntPtr.Zero)
+				{
+					hGlobal = IntPtr.Zero;   // 成功移交给系统管理，不能再 GlobalFree
+					return true;
+				}
+				lastErr = Marshal.GetLastWin32Error();
 			}
-			catch (System.Runtime.InteropServices.COMException)
+			finally
 			{
-				System.Threading.Thread.Sleep(50);   // 剪贴板被别的程序占用，稍等重试
+				if (hGlobal != IntPtr.Zero)
+				{
+					GlobalFree(hGlobal);
+				}
+				CloseClipboard();
 			}
+			System.Threading.Thread.Sleep(25);
 		}
-		FooterStatus.Text = "复制失败：剪贴板被其他程序占用";
+		error = lastErr != 0 ? new Win32Exception(lastErr).Message : "OpenClipboard 失败";
+		return false;
 	}
 
 	/// <summary>Clicking the empty part of a card toggles its selection.</summary>

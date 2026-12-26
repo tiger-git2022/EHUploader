@@ -1062,14 +1062,13 @@ public partial class MainWindow
 
 	private void CopyTabletText(string text, string what)
 	{
-		try
+		if (TrySetClipboardText(text, out string err))
 		{
-			Clipboard.SetText(text);
 			FooterStatus.Text = "已复制" + what;
 		}
-		catch (Exception ex)
+		else
 		{
-			FooterStatus.Text = "复制失败（剪贴板被别的程序占用？）：" + ex.Message;
+			FooterStatus.Text = "复制失败（剪贴板被别的程序占用？）：" + err;
 		}
 	}
 
