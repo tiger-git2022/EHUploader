@@ -286,7 +286,15 @@ class Bridge:
         out = {k: it.get(k) for k in ("gid", "title", "folder", "dir", "state", "message", "pages", "translated", "device", "updated")}
         if it.get("state") in ("waiting", "error", "ready", "taken", "stopped"):
             out["translated_now"] = len(self.result_images(it))
+        # 送回平板几次（第几版）；记次数之前就取回过的旧记录算 1 次
+        out["taken_count"] = int(it.get("taken_count") or (1 if it.get("state") == "taken" else 0))
         return out
+
+    def keep_taken_count(self, gid: str) -> None:
+        """重新打包、渲染、识别或平板重发前：以前取回过但还没记次数的旧记录先记成 1 次，状态变了也不丢，下次取回就是第 2 版。"""
+        it = self.state.item(gid)
+        if it and it.get("state") == "taken" and not it.get("taken_count"):
+            self.state.update(gid, save=False, taken_count=1)
 
     def hidden_view(self, it: dict) -> dict:
         """已移出记录里的一条：附带接收时间以及原图文件夹、cbz 是否还在磁盘上。"""
@@ -731,6 +739,7 @@ class Handler(BaseHTTPRequestHandler):
             extra = {"title": title} if title else {}
             if name.endswith(".cbz"):
                 extra["received"] = datetime.now().isoformat(timespec="seconds")   # 收的时候就排在列表最上面
+            b.keep_taken_count(gid)
             b.state.update(gid, state="receiving", message=f"正在接收{what} 0/{human_size(n)}", folder=folder, dir=dirname,
                            device=device, hidden=False, translated=None, **extra)
             b.changed()
@@ -822,8 +831,9 @@ class Handler(BaseHTTPRequestHandler):
             b.changed()
             return
         if rest == ["taken"] and method == "POST":
-            b.state.update(gid, state="taken", message=f"{device} 已取回")
-            emit("tablet_notice", text=f"{device} 已取回 {it.get('title') or gid}")
+            count = int(it.get("taken_count") or 0) + 1
+            b.state.update(gid, state="taken", message=f"{device} 已取回", taken_count=count)
+            emit("tablet_notice", text=f"{device} 已取回 {it.get('title') or gid}" + (f"（第 {count} 版）" if count > 1 else ""))
             b.changed()
             return self.send_json(b.view(it))
         if rest == ["failed"] and method == "POST":
@@ -894,6 +904,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not b.result_images(it):
                     empty_gids.append(it["gid"])
                     continue
+                b.keep_taken_count(g)
                 b.state.update(g, state="pack_queued", message="等待打包")
                 b.jobs.put(("pack", g))
                 queued_gids.append(it["gid"])
@@ -911,6 +922,7 @@ class Handler(BaseHTTPRequestHandler):
                     b.state.update(g, hidden=True)
                 else:
                     state, message = queued[parts[0]]
+                    b.keep_taken_count(g)
                     b.state.update(g, state=state, message=message)
                     b.jobs.put((parts[0], g))
             b.changed()

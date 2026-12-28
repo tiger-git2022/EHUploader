@@ -76,6 +76,8 @@ public sealed class TabletItem : INotifyPropertyChanged
 	public string Updated { get; set; }
 	public bool HasWork { get; set; }
 	public bool HasCbz { get; set; }
+	/// <summary>送回平板的次数（平板上的第几版）。</summary>
+	public int TakenCount { get; set; }
 	public bool HasAnyFile => HasWork || HasCbz;
 	public string LocalFilesText => (HasWork, HasCbz) switch
 	{
@@ -118,6 +120,15 @@ public sealed class TabletItem : INotifyPropertyChanged
 		get
 		{
 			string text = string.IsNullOrEmpty(Message) || State == "taken" ? (States.TryGetValue(State ?? "", out string s) ? s : State) : Message;
+			// 改过翻译又送回去的：和平板角标的「第几版」对得上
+			if (State == "taken" && TakenCount >= 2)
+			{
+				return $"{text}（第 {TakenCount} 版）";
+			}
+			if (State == "ready" && TakenCount >= 1)
+			{
+				return $"{text}（第 {TakenCount + 1} 版待取回）";
+			}
 			// 列表没有「译图」列了：等翻译时已经译了几页，写在状态后面
 			return State == "waiting" && Translated > 0 ? $"{text}（已译 {Progress}）" : text;
 		}
@@ -134,6 +145,7 @@ public sealed class TabletItem : INotifyPropertyChanged
 		Message = src.Message;
 		Pages = src.Pages;
 		Translated = src.Translated;
+		TakenCount = src.TakenCount;
 		// 空名字表示所有属性都可能变了；Cover 不动，封面另外读
 		PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
 	}
@@ -152,6 +164,7 @@ public sealed class TabletItem : INotifyPropertyChanged
 		Updated = Json.Str(d, "updated"),
 		HasWork = Json.Bool(d, "has_work"),
 		HasCbz = Json.Bool(d, "has_cbz"),
+		TakenCount = (int)Json.Num(d, "taken_count"),
 	};
 }
 
