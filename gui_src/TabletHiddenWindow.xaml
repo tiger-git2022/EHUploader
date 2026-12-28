@@ -36,8 +36,12 @@
                         <ComboBoxItem Content="只看本地已有"/>
                         <ComboBoxItem Content="只看本地没有"/>
                     </ComboBox>
-                    <CheckBox x:Name="HideTakenCheck" Content="隐藏平板已取回" VerticalAlignment="Center" Margin="0,0,10,0"
-                              Click="Filter_Changed" ToolTip="不显示状态为「平板已取回」的记录"/>
+                    <ComboBox x:Name="TakenFilter" Width="150" SelectedIndex="0" Margin="0,0,10,0" SelectionChanged="Filter_Changed"
+                              ToolTip="按是否已被平板取回筛选">
+                        <ComboBoxItem Content="全部取回状态"/>
+                        <ComboBoxItem Content="隐藏平板已取回"/>
+                        <ComboBoxItem Content="只看平板已取回"/>
+                    </ComboBox>
                     <ui:Button Content="全选筛选" Padding="10,5" Click="CheckVisible_Click" ToolTip="勾选当前筛选显示出来的全部记录"/>
                     <ui:Button x:Name="ClearCheckButton" Content="清空勾选" Padding="10,5" Margin="6,0,0,0" Click="ClearChecks_Click" IsEnabled="False"/>
                 </StackPanel>
