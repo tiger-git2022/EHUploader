@@ -255,7 +255,9 @@ class Bridge:
         self.state = State(STATE_PATH)
         self.code = ""
         self.bad_codes = 0
-        self.jobs: Queue = Queue()
+        self.jobs: Queue = Queue()           # 识别原文、渲染、打包（很慢，一本一本来）
+        self.extract_jobs: Queue = Queue()   # 解压单独一条队列，不用排在几十分钟的识别原文后面
+        self.unpack_lock = threading.Lock()  # 解压线程和识别原文前的补解压不能同时写同一个文件夹
         self.running: str | None = None   # 正在跑 manga-translator-ui 的那本
         self.stop_requested: set[str] = set()
         self.seen: dict[str, float] = {}   # 平板令牌 -> 最近一次请求的时间
@@ -335,13 +337,15 @@ class Bridge:
                   "pack": ("pack_queued", "packing"), "render": ("render_queued", "rendering")}
     RESUME_BUTTON = {"ocr": ("识别原文", "重新识别原文"), "render": ("渲染", "渲染并送回")}
 
-    def worker(self) -> None:
+    def worker(self, jobs: Queue | None = None) -> None:
+        jobs = jobs or self.jobs
         while True:
-            kind, gid = self.jobs.get()
+            kind, gid = jobs.get()
             it = self.state.item(gid)
             if not it or it.get("state") not in self.JOB_STATES[kind]:
                 continue
-            self.stop_requested.discard(gid)
+            if kind != "extract":   # 解压在另一条线程，别清掉同一本识别原文的停止请求
+                self.stop_requested.discard(gid)
             try:
                 if kind == "extract":
                     self.extract(it)
@@ -378,9 +382,47 @@ class Bridge:
 
     def extract(self, it: dict) -> None:
         gid = str(it["gid"])
-        _, cbz, work = self.paths(it)
+        _, _, work = self.paths(it)
         self.state.update(gid, state="extracting", message="正在解压")
         self.changed()
+        with self.unpack_lock:
+            n = self.unpack(it)
+        log(f"{gid} 解压 {n} 张 → {work}")
+        self.state.update(gid, pages=n)
+        if (self.state.item(gid) or {}).get("state") != "extracting":
+            return   # 解压期间在界面上点了识别原文等：那个任务会接着做，不要把状态改回去
+        py, problem = mtu_python()
+        if self.ocr and py:
+            self.jobs.put(("ocr", gid))
+            self.state.update(gid, state="ocr_queued", message="已解压，等待识别原文")
+        else:
+            # 打开了自动识别却跑不了：写明原因，不能只说「等你翻译」
+            self.state.update(gid, state="waiting", message="等你翻译" if not self.ocr else f"没有自动识别原文：{problem}")
+            emit("tablet_notice", text=f"收到 {it.get('title') or gid}，已解压到 {it['folder']}\\{gid}"
+                 + ("" if not self.ocr else f"（没有自动识别原文：{problem}）"))
+
+    def has_pages(self, it: dict) -> bool:
+        _, _, work = self.paths(it)
+        return work.is_dir() and any(p.is_file() and is_image(p.name) for p in work.iterdir())
+
+    def ensure_extracted(self, it: dict) -> None:
+        """识别原文前确认原图已经解压：还在排队等解压时就点了「识别原文」，解压任务会被跳过，这里补上。"""
+        gid = str(it["gid"])
+        with self.unpack_lock:   # 解压线程正在解这一本时等它解完
+            if self.has_pages(it):
+                return
+            _, cbz, work = self.paths(it)
+            if not cbz.is_file():
+                raise RuntimeError(f"还没解压，也找不到 {cbz}，请在平板上重新发送")
+            log(f"{gid} 还没解压，先解压再继续")
+            n = self.unpack(it)
+        log(f"{gid} 解压 {n} 张 → {work}")
+        self.state.update(gid, pages=n)
+
+    def unpack(self, it: dict) -> int:
+        """把 cbz 里的图片解压到工作文件夹，返回张数。调用方持有 unpack_lock。"""
+        gid = str(it["gid"])
+        _, cbz, work = self.paths(it)
         work.mkdir(parents=True, exist_ok=True)
         n = 0
         shown = time.monotonic()
@@ -395,17 +437,7 @@ class Bridge:
                     shown = time.monotonic()
                     self.state.update(gid, save=False, message=f"正在解压 {n}/{len(entries)} 页")
                     self.changed()
-        log(f"{gid} 解压 {n} 张 → {work}")
-        self.state.update(gid, pages=n)
-        py, problem = mtu_python()
-        if self.ocr and py:
-            self.jobs.put(("ocr", gid))
-            self.state.update(gid, state="ocr_queued", message="已解压，等待识别原文")
-        else:
-            # 打开了自动识别却跑不了：写明原因，不能只说「等你翻译」
-            self.state.update(gid, state="waiting", message="等你翻译" if not self.ocr else f"没有自动识别原文：{problem}")
-            emit("tablet_notice", text=f"收到 {it.get('title') or gid}，已解压到 {it['folder']}\\{gid}"
-                 + ("" if not self.ocr else f"（没有自动识别原文：{problem}）"))
+        return n
 
     def run_mtu(self, gid: str, work: Path, cli: dict, conf_name: str, extra: list[str] = (), no_translator: bool = False,
                 label: str = "", done=None) -> str | None:
@@ -485,6 +517,7 @@ class Bridge:
         """用 manga-translator-ui 的「导出原文」模式识别整本（不翻译、不渲染），结果在 manga_translator_work 里。"""
         gid = str(it["gid"])
         _, _, work = self.paths(it)
+        self.ensure_extracted(it)
         # 上次停止或被打断的接着识别（已经有原文的页跳过），否则全部重新识别
         resume = it.get("partial") == "ocr"
         self.state.update(gid, state="ocr", message="正在接着识别原文" if resume else "正在识别原文", partial="ocr")
@@ -790,7 +823,7 @@ class Handler(BaseHTTPRequestHandler):
             it = b.state.update(gid, title=str(data.get("title", ""))[:300], received=datetime.now().isoformat(timespec="seconds"),
                                 state="extract_queued", message="等待解压", translated=None)
             log(f"收到 {device} 发来的 {gid}：{it['folder']}\\{it['dir']}")
-            b.jobs.put(("extract", gid))
+            b.extract_jobs.put(("extract", gid))
             b.changed()
             return self.send_json(b.view(it))
         it = b.state.item(gid)
@@ -1040,11 +1073,12 @@ def main() -> None:
         sys.exit(1)
     server.daemon_threads = True
     threading.Thread(target=bridge.worker, daemon=True).start()
+    threading.Thread(target=bridge.worker, args=(bridge.extract_jobs,), daemon=True).start()
     threading.Thread(target=discovery, args=(bridge,), daemon=True).start()
     # 上次没做完的接着做（程序关掉时正在解压、识别或打包的）
     for gid, it in bridge.state.items.items():
         if it.get("state") in ("extract_queued", "extracting"):
-            bridge.jobs.put(("extract", gid))
+            bridge.extract_jobs.put(("extract", gid))
         elif it.get("state") == "ocr_queued":
             bridge.jobs.put(("ocr", gid))
         elif it.get("state") in ("pack_queued", "packing"):
