@@ -651,6 +651,8 @@
                                 <ui:Button Content="重新识别原文" Icon="{ui:SymbolIcon ScanText24}" Padding="10,5" Margin="0,0,6,4" Click="TabletOcrAgain_Click"/>
                                 <ui:Button Content="导读提示词" Icon="{ui:SymbolIcon BookOpen24}" Padding="10,5" Margin="0,0,6,4" Click="TabletGuidePrompt_Click"
                                            ToolTip="为勾选（或选中）的同作者/系列作品生成导读提示词，可在弹窗中微调书名与模板后复制"/>
+                                <ui:Button Content="混合翻译提示词" Icon="{ui:SymbolIcon Merge24}" Padding="10,5" Margin="0,0,6,4" Click="TabletHybridPrompt_Click"
+                                           ToolTip="勾选 1 本日文生肉 + 1 本或几本人工汉化版：生肉精翻，人工嵌字当基底，生成双源混合洗版提示词"/>
                                 <ui:Button Content="翻译目录" Icon="{ui:SymbolIcon FolderOpen24}" Padding="10,5" Margin="0,0,6,4" Click="TabletOpenWork_Click"
                                            ToolTip="打开解压出的原图文件夹（拖进 manga-translator-ui 翻译）"/>
                                 <ui:Button Content="作品目录" Icon="{ui:SymbolIcon Folder24}" Padding="10,5" Margin="0,0,6,4" Click="TabletOpenItem_Click"
@@ -668,6 +670,7 @@
                                     <ContextMenu>
                                         <MenuItem Header="勾选同作者全部作品" Click="TabletCheckSameAuthor_Click"/>
                                         <MenuItem Header="复制导读提示词…" Click="TabletGuidePrompt_Click"/>
+                                        <MenuItem Header="复制混合翻译提示词…（生肉 + 人工汉化基底）" Click="TabletHybridPrompt_Click"/>
                                         <Separator/>
                                         <MenuItem Header="复制编号" Click="TabletCopyGid_Click"/>
                                         <MenuItem Header="复制标题" Click="TabletCopyTitle_Click"/>

@@ -1,0 +1,53 @@
+<ui:FluentWindow x:Class="EHUploader.HybridPromptWindow"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+                 Title="复制混合翻译提示词"
+                 Width="920" Height="760" MinWidth="660" MinHeight="500"
+                 WindowStartupLocation="CenterOwner"
+                 ExtendsContentIntoTitleBar="True"
+                 WindowBackdropType="Mica"
+                 WindowCornerPreference="Round"
+                 ShowInTaskbar="False"
+                 KeyDown="Window_KeyDown">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <ui:TitleBar Grid.Row="0" Title="复制混合翻译提示词（生肉 + 人工汉化基底）" ShowMinimize="False" ShowMaximize="False"/>
+
+        <StackPanel Grid.Row="1" Margin="24,4,24,10">
+            <TextBlock x:Name="SummaryText" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
+            <TextBlock Text="日文生肉（翻译主目录，成品直出它的 manga_translator_work\result）" FontSize="12"
+                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,10,0,4"/>
+            <ComboBox x:Name="RawBox" SelectionChanged="RawBox_SelectionChanged"/>
+            <TextBlock Text="人工汉化基底（其余勾选的作品，只读借用人工嵌字）" FontSize="12"
+                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,10,0,4"/>
+            <TextBlock x:Name="RefsText" TextWrapping="Wrap"/>
+            <TextBlock x:Name="WarnText" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"
+                       Foreground="{DynamicResource SystemFillColorCautionBrush}"/>
+        </StackPanel>
+
+        <DockPanel Grid.Row="2" Margin="24,0,24,0">
+            <TextBlock DockPanel.Dock="Top" Text="生成预览（也可以直接在这里微调，按 Ctrl+Enter 或点「复制提示词」即可复制）"
+                       FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,6"/>
+            <ui:TextBox x:Name="PreviewBox" AcceptsReturn="True" AcceptsTab="True" TextWrapping="Wrap"
+                        VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"/>
+        </DockPanel>
+
+        <Border Grid.Row="3" Margin="0,12,0,0" Padding="24,10,24,12" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}">
+            <DockPanel>
+                <ui:Button DockPanel.Dock="Left" Content="编辑混合翻译模板" Icon="{ui:SymbolIcon Edit24}" Click="EditTemplate_Click"
+                           ToolTip="修改默认的混合翻译提示词模板（支持占位符）"/>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <ui:Button Content="取消" MinWidth="88" Margin="0,0,8,0" Click="Cancel_Click"/>
+                    <ui:Button Content="复制提示词" Appearance="Primary" Icon="{ui:SymbolIcon Copy24}" MinWidth="128" Click="Copy_Click"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+    </Grid>
+</ui:FluentWindow>

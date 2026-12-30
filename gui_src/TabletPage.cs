@@ -1010,6 +1010,40 @@ public partial class MainWindow
 		}
 	}
 
+	private string TabletHybridPromptTemplate =>
+		string.IsNullOrWhiteSpace(_gs.TabletHybridPrompt) ? TabletPrompt.DefaultHybridTemplate : _gs.TabletHybridPrompt;
+
+	private void SaveTabletHybridPrompt(string raw)
+	{
+		string t = (raw ?? "").Trim();
+		_gs.TabletHybridPrompt = t.Length == 0 || t == TabletPrompt.DefaultHybridTemplate.Trim() ? null : t;
+		SaveGui();
+		FooterStatus.Text = "混合翻译提示词模板已保存";
+	}
+
+	/// <summary>「混合翻译提示词」：勾选 1 本日文生肉 + 1 本或几本人工汉化版，生肉精翻、人工嵌字当基底。</summary>
+	private void TabletHybridPrompt_Click(object sender, RoutedEventArgs e)
+	{
+		List<TabletItem> sel = SelectedTablet();
+		if (sel.Count == 0)
+		{
+			return;
+		}
+		if (sel.Count < 2)
+		{
+			MessageBox.Show(this, "混合翻译要勾选至少 2 本：1 本日文生肉，加上 1 本或几本人工汉化版。", "混合翻译提示词");
+			return;
+		}
+		HybridPromptWindow dlg = new HybridPromptWindow(_gs.Root, sel, () => TabletHybridPromptTemplate, SaveTabletHybridPrompt)
+		{
+			Owner = this,
+		};
+		if (dlg.ShowDialog() == true)
+		{
+			CopyTabletText(dlg.ResultText, "混合翻译提示词");
+		}
+	}
+
 	private void TabletGuidePrompt_Click(object sender, RoutedEventArgs e)
 	{
 		List<TabletItem> sel = SelectedTablet();
