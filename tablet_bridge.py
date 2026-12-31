@@ -205,6 +205,48 @@ def safe_name(name: str) -> str:
     return name[:150].rstrip(". ") or "_"
 
 
+def is_locked_error(e: OSError) -> bool:
+    """文件被别的程序占着（安全软件刚收完就在扫描、索引服务在读）：Windows 报 32 / 33 / 5 号错误。"""
+    return isinstance(e, PermissionError) or getattr(e, "winerror", None) in (5, 32, 33)
+
+
+def retry_locked(fn, timeout: float = 20.0, on_wait=None):
+    """执行 fn()；文件被占用时每 0.5 秒重试，最多等 timeout 秒，等待中每秒调用一次 on_wait(已等秒数)。"""
+    start = time.monotonic()
+    shown = 0
+    while True:
+        try:
+            return fn()
+        except OSError as e:
+            waited = time.monotonic() - start
+            if not is_locked_error(e) or waited >= timeout:
+                raise
+            if on_wait and int(waited) > shown:
+                shown = int(waited)
+                on_wait(shown)
+            time.sleep(0.5)
+
+
+def move_into_place(part: Path, target: Path, on_wait=None) -> None:
+    """把收完的 .part 换成正式文件。大文件刚写完常被安全软件（如火绒）拿去扫描，这期间不能改名：
+    先等一会儿，还不行就复制一份（扫描时通常允许读），剩下的 .part 稍后再删。"""
+    try:
+        retry_locked(lambda: os.replace(part, target), timeout=20.0, on_wait=on_wait)
+        return
+    except OSError as e:
+        if not is_locked_error(e):
+            raise
+    tmp = target.with_name(target.name + ".copy")
+    shutil.copyfile(part, tmp)
+    retry_locked(lambda: os.replace(tmp, target), timeout=10.0)
+    try:
+        part.unlink()
+    except OSError:
+        # 还被占着：留着也没关系，下次同一本发来会直接覆盖；稍后在后台再试着删
+        threading.Thread(target=lambda: retry_locked(lambda: part.unlink(missing_ok=True), timeout=300.0),
+                         daemon=True).start()
+
+
 # ---------------------------------------------------------------- 状态
 
 class State:
@@ -827,18 +869,31 @@ class Handler(BaseHTTPRequestHandler):
                 b.changed()
                 part.unlink(missing_ok=True)
                 raise ValueError(f"接收中断：{e}") from e
-            if name.endswith(".cbz"):
-                try:
-                    zipfile.ZipFile(part).close()   # 能打开才算收到
-                except zipfile.BadZipFile as e:
-                    part.unlink(missing_ok=True)
-                    b.state.update(gid, state="error", message="收到的 cbz 打不开，请在平板上重新发送")
-                    b.changed()
-                    raise ValueError("收到的 cbz 打不开") from e
-                old = dest / f"{gid}.original.cbz"
-                if old.exists():
-                    old.unlink()   # 重新发来的：以新的为原版
-            os.replace(part, dest / name)
+            # 数据已经收齐：先把进度改成收完，不要停在 99%
+            b.state.update(gid, save=False, message=f"已收到{what}（{human_size(n)}），正在校验保存")
+            b.changed()
+
+            def waiting(sec: int) -> None:
+                b.state.update(gid, save=False, message=f"已收到{what}，文件被其他程序占用（可能是安全软件在扫描），已等 {sec} 秒")
+                b.changed()
+            try:
+                if name.endswith(".cbz"):
+                    try:
+                        retry_locked(lambda: zipfile.ZipFile(part).close(), on_wait=waiting)   # 能打开才算收到
+                    except zipfile.BadZipFile as e:
+                        part.unlink(missing_ok=True)
+                        b.state.update(gid, state="error", message="收到的 cbz 打不开，请在平板上重新发送")
+                        b.changed()
+                        raise ValueError("收到的 cbz 打不开") from e
+                    old = dest / f"{gid}.original.cbz"
+                    if old.exists():
+                        retry_locked(lambda: old.unlink(missing_ok=True), on_wait=waiting)   # 重新发来的：以新的为原版
+                move_into_place(part, dest / name, on_wait=waiting)
+            except OSError as e:
+                log(f"{gid} 收完但保存失败：{e!r}")
+                b.state.update(gid, state="error", message=f"已收完但保存失败（{e}），请在平板上重试")
+                b.changed()
+                raise ValueError(f"电脑已收完但保存失败：{e}") from e
             b.state.update(gid, state="receiving", message=f"已收到{what}（{human_size(n)}），等平板说传完")
             b.changed()
             return self.send_json({"ok": True, "bytes": n})
