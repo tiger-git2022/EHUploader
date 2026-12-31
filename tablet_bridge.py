@@ -405,11 +405,38 @@ class Bridge:
         _, _, work = self.paths(it)
         return work.is_dir() and any(p.is_file() and is_image(p.name) for p in work.iterdir())
 
+    def count_pages(self, it: dict) -> int:
+        """解压出的原图有几张（没有工作文件夹时是 0）。"""
+        _, _, work = self.paths(it)
+        if not work.is_dir():
+            return 0
+        return sum(1 for p in work.iterdir() if p.is_file() and is_image(p.name))
+
+    def backfill_pages(self) -> int:
+        """启动时：在别处解压好、没经过这里解压的记录没有页数，按工作文件夹里的原图张数补上。返回补了几条。"""
+        filled = 0
+        with self.state.lock:
+            for it in self.state.items.values():
+                if it.get("pages") or it.get("state") in ("receiving", "extract_queued", "extracting", "error"):
+                    continue
+                if not it.get("folder") or not it.get("dir"):
+                    continue
+                n = self.count_pages(it)
+                if n:
+                    it["pages"] = n
+                    filled += 1
+            if filled:
+                self.state.save()
+        return filled
+
     def ensure_extracted(self, it: dict) -> None:
         """识别原文前确认原图已经解压：还在排队等解压时就点了「识别原文」，解压任务会被跳过，这里补上。"""
         gid = str(it["gid"])
         with self.unpack_lock:   # 解压线程正在解这一本时等它解完
             if self.has_pages(it):
+                # 在别处解压好的（不是这里解的）没有记页数：列表里会不显示页数，顺手补上
+                if not (self.state.item(gid) or {}).get("pages"):
+                    self.state.update(gid, pages=self.count_pages(it))
                 return
             _, cbz, work = self.paths(it)
             if not cbz.is_file():
@@ -1091,6 +1118,10 @@ def main() -> None:
             bridge.state.update(gid, state="stopped", message=f"上次{what}被打断了，再点「{button}」从没做完的页接着做")
         elif it.get("state") == "receiving":
             bridge.state.update(gid, state="error", message="上次没传完，请在平板上重新发送")
+    # 在别处解压好、没经过这里解压的老记录没有页数：按工作文件夹里的原图张数补上
+    filled = bridge.backfill_pages()
+    if filled:
+        log(f"补上 {filled} 条记录缺少的页数")
     ips = local_ips()
     log(f"平板收发已开启：{', '.join(ips) or '本机'} 端口 {args.port}，收到的漫画放进 {root}")
     emit("tablet_ready", port=args.port, ips=ips, name=socket.gethostname(), code=bridge.code, root=str(root))
