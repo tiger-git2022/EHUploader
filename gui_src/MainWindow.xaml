@@ -628,6 +628,7 @@
                                         <ComboBoxItem Content="已传回平板"/>
                                         <ComboBoxItem Content="已打包待取回"/>
                                         <ComboBoxItem Content="待翻译 / 处理中"/>
+                                        <ComboBoxItem Content="只看已勾选"/>
                                     </ComboBox>
                                     <ComboBox x:Name="TabletLangFilter" Width="152" Margin="6,0,0,0" SelectedIndex="0" SelectionChanged="TabletFilter_Changed"
                                               ToolTip="按标题是否带有中国翻译 / 汉化 / Chinese（简繁英）标记筛选">
@@ -644,6 +645,10 @@
                                             ClearButtonEnabled="True" TextChanged="TabletFilter_Changed"/>
                             </DockPanel>
                             <WrapPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,10,0,0">
+                                <Border x:Name="TabletCheckedPill" CornerRadius="4" Padding="10,4" Margin="0,0,8,4" VerticalAlignment="Center"
+                                        Background="#0067C0" Visibility="Collapsed">
+                                    <TextBlock x:Name="TabletCheckedPillText" Foreground="White" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                </Border>
                                 <ui:Button x:Name="TabletRender" Content="渲染并送回" Appearance="Primary" Icon="{ui:SymbolIcon PaintBrush24}" Padding="10,5" Margin="0,0,6,4" Click="TabletRender_Click"
                                            ToolTip="用 manga-translator-ui 的「导入翻译并渲染」把译文嵌进图里，然后写回 cbz，等平板取回"/>
                                 <ui:Button x:Name="TabletPack" Content="直接打包送回" Icon="{ui:SymbolIcon FolderZip24}" Padding="10,5" Margin="0,0,6,4" Click="TabletPack_Click"

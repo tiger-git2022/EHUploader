@@ -437,6 +437,12 @@ public partial class MainWindow
 					return false;
 				}
 				break;
+			case 5: // 只看已勾选
+				if (!item.Checked)
+				{
+					return false;
+				}
+				break;
 		}
 		int langIdx = TabletLangFilter?.SelectedIndex ?? 0;
 		if (langIdx == 1 && !TabletPrompt.HasChineseTag(item.Title))
@@ -474,22 +480,44 @@ public partial class MainWindow
 			return;
 		}
 		List<TabletItem> visible = VisibleTabletItems();
-		int checkedVisible = visible.Count(i => i.Checked);
-		int checkedTotal = _tablet.Count(i => i.Checked);
+		List<TabletItem> checkedVisibleList = visible.Where(i => i.Checked).ToList();
+		List<TabletItem> checkedAllList = _tablet.Where(i => i.Checked).ToList();
+		int checkedVisible = checkedVisibleList.Count;
+		int checkedTotal = checkedAllList.Count;
+		int checkedHidden = checkedTotal - checkedVisible;
 		bool filtered = visible.Count != _tablet.Count;
 		List<string> parts = new List<string>();
 		if (filtered)
 		{
 			parts.Add($"筛选 {visible.Count}/{_tablet.Count}");
 		}
-		if (checkedVisible > 0)
+		if (checkedTotal > 0)
 		{
-			parts.Add($"已勾选 {checkedVisible}");
+			parts.Add(checkedHidden > 0 ? $"已勾选 {checkedVisible}（另 {checkedHidden} 被筛选隐藏）" : $"已勾选 {checkedVisible}");
 		}
 		TabletFilterInfo.Text = string.Join(" · ", parts);
 		if (TabletClearCheckButton != null)
 		{
 			TabletClearCheckButton.IsEnabled = checkedTotal > 0;
+			TabletClearCheckButton.Content = checkedTotal > 0 ? $"清空勾选 ({checkedTotal})" : "清空勾选";
+		}
+		if (TabletCheckedPill != null && TabletCheckedPillText != null)
+		{
+			if (checkedTotal > 0)
+			{
+				TabletCheckedPill.Visibility = Visibility.Visible;
+				TabletCheckedPillText.Text = checkedHidden > 0
+					? $"已勾选 {checkedVisible} 本（另 {checkedHidden} 本隐藏）"
+					: $"已勾选 {checkedVisible} 本";
+				string tip = string.Join("\n", checkedAllList.Take(20).Select((it, idx) => $"{idx + 1}. [{it.Gid}] {it.Title}"))
+					+ (checkedAllList.Count > 20 ? $"\n…共 {checkedAllList.Count} 本" : "");
+				TabletCheckedPill.ToolTip = tip;
+			}
+			else
+			{
+				TabletCheckedPill.Visibility = Visibility.Collapsed;
+				TabletCheckedPill.ToolTip = null;
+			}
 		}
 		if (TabletCheckAll != null)
 		{
@@ -509,7 +537,14 @@ public partial class MainWindow
 		UpdateTabletFilterInfo();
 	}
 
-	private void TabletCheck_Click(object sender, RoutedEventArgs e) => UpdateTabletFilterInfo();
+	private void TabletCheck_Click(object sender, RoutedEventArgs e)
+	{
+		if (TabletStateFilter?.SelectedIndex == 5)
+		{
+			_tabletView?.Refresh();
+		}
+		UpdateTabletFilterInfo();
+	}
 
 	private void TabletCheckAll_Click(object sender, RoutedEventArgs e)
 	{

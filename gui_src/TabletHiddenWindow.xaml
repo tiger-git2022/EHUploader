@@ -158,6 +158,10 @@
         <Border Grid.Row="3" Margin="0,12,0,0" Padding="24,10,24,12" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
+                    <Border x:Name="CheckedPill" CornerRadius="4" Padding="10,4" Margin="0,0,8,0" VerticalAlignment="Center"
+                            Background="#0067C0" Visibility="Collapsed">
+                        <TextBlock x:Name="CheckedPillText" Foreground="White" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    </Border>
                     <ui:Button x:Name="OpenWorkButton" Content="打开翻译文件夹" Icon="{ui:SymbolIcon FolderOpen24}" Margin="0,0,8,0" Click="OpenWork_Click" IsEnabled="False"/>
                     <ui:Button x:Name="OpenItemButton" Content="打开作品文件夹" Icon="{ui:SymbolIcon Folder24}" Margin="0,0,8,0" Click="OpenItem_Click" IsEnabled="False"/>
                     <ui:Button x:Name="GuidePromptButton" Content="复制导读提示词" Icon="{ui:SymbolIcon BookOpen24}" Margin="0,0,8,0" Click="GuidePrompt_Click" IsEnabled="False"

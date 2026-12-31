@@ -176,6 +176,7 @@ public partial class TabletHiddenWindow : FluentWindow
 		}
 		int checkedVisible = _shown.Count(i => i.Checked);
 		int checkedTotal = _all.Count(i => i.Checked);
+		int checkedHidden = checkedTotal - checkedVisible;
 		int count = checkedVisible > 0 ? checkedVisible : HiddenGrid.SelectedItems.Count;
 		bool canAct = !_busy && count > 0;
 		RestoreButton.IsEnabled = canAct;
@@ -188,6 +189,25 @@ public partial class TabletHiddenWindow : FluentWindow
 		if (ClearCheckButton != null)
 		{
 			ClearCheckButton.IsEnabled = !_busy && checkedTotal > 0;
+			ClearCheckButton.Content = checkedTotal > 0 ? $"清空勾选 ({checkedTotal})" : "清空勾选";
+		}
+		if (CheckedPill != null && CheckedPillText != null)
+		{
+			if (checkedTotal > 0)
+			{
+				CheckedPill.Visibility = Visibility.Visible;
+				CheckedPillText.Text = checkedHidden > 0
+					? $"已勾选 {checkedVisible} 条（另 {checkedHidden} 隐藏）"
+					: $"已勾选 {checkedVisible} 条";
+				List<TabletItem> checkedAll = _all.Where(i => i.Checked).ToList();
+				CheckedPill.ToolTip = string.Join("\n", checkedAll.Take(20).Select((it, idx) => $"{idx + 1}. [{it.Gid}] {it.Title}"))
+					+ (checkedAll.Count > 20 ? $"\n…共 {checkedAll.Count} 条" : "");
+			}
+			else
+			{
+				CheckedPill.Visibility = Visibility.Collapsed;
+				CheckedPill.ToolTip = null;
+			}
 		}
 		if (CheckAllBox != null)
 		{
