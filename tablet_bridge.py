@@ -61,6 +61,15 @@ SPECIAL_RATIO = 0.65
 BAD_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 GID_RE = re.compile(r"-?\d+")
 WORK_DIR_RE = re.compile(r"^(-?\d+)-")
+CHINESE_TITLE_RE = re.compile(
+    r"中国翻訳|中国翻译|中國翻譯|中国語|中国语|中國語|中国版|中國版|中文化|中文版|中文|中字|汉化|漢化|简中|簡中|繁中|简体中文|繁體中文|简体|繁體|机翻|機翻|嵌字|\bchinese\b|\bchs\b|\bcht\b",
+    re.I,
+)
+
+
+def has_chinese_tag(text: str | None) -> bool:
+    """判断标题/目录名是否包含汉化或中文标记（简繁英）。"""
+    return bool(text and CHINESE_TITLE_RE.search(text))
 
 
 def is_gid(s: str) -> bool:
@@ -435,8 +444,13 @@ class Bridge:
             return   # 解压期间在界面上点了识别原文等：那个任务会接着做，不要把状态改回去
         py, problem = mtu_python()
         if self.ocr and py:
-            self.jobs.put(("ocr", gid))
-            self.state.update(gid, state="ocr_queued", message="已解压，等待识别原文")
+            if has_chinese_tag(it.get("title") or it.get("dir") or ""):
+                log(f"{gid} 标题含汉化/中文标记，跳过自动识别原文")
+                self.state.update(gid, state="waiting", message="标题含汉化/中文标记，已跳过自动识别原文")
+                emit("tablet_notice", text=f"收到 {it.get('title') or gid}，已解压到 {it['folder']}\\{gid}（已含汉化/中文标记，跳过自动识别）")
+            else:
+                self.jobs.put(("ocr", gid))
+                self.state.update(gid, state="ocr_queued", message="已解压，等待识别原文")
         else:
             # 打开了自动识别却跑不了：写明原因，不能只说「等你翻译」
             self.state.update(gid, state="waiting", message="等你翻译" if not self.ocr else f"没有自动识别原文：{problem}")

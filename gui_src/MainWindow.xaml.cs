@@ -725,7 +725,8 @@ public partial class MainWindow : FluentWindow
 		}
 		if (TrySetClipboardText(text, out string err))
 		{
-			FooterStatus.Text = "已复制：" + (text.Length > 40 ? text.Substring(0, 40) + "…" : text);
+			string preview = text.Replace("\r", " ").Replace("\n", " ").Trim();
+			FooterStatus.Text = "已复制：" + (preview.Length > 200 ? preview.Substring(0, 200) + "…" : preview);
 		}
 		else
 		{

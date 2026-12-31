@@ -47,12 +47,12 @@ public static class TabletPrompt
 		RegexOptions.Compiled);
 
 	private static readonly Regex TrailingTagRe = new Regex(
-		@"(?:\s*[\[\(【（]\s*(?:中国翻訳|中国翻译|中國翻譯|中文|汉化|漢化|Chinese|DL版|Digital|無修正|无修正|Decensored|Uncensored|繁中|简中|簡中|简体|繁體|机翻|機翻|嵌字|个人汉化|個人漢化|AI翻訳|AI翻译|AI翻譯|完整版|修正版|無修|无修|去码|去碼|扫图|掃圖)\s*[\]\)】）])+\s*$",
+		@"(?:\s*[\[\(【（]\s*(?:中国翻訳|中国翻译|中國翻譯|中国語|中国语|中國語|中国版|中國版|中文|中字|汉化|漢化|Chinese|DL版|Digital|無修正|无修正|Decensored|Uncensored|繁中|简中|簡中|简体|繁體|机翻|機翻|嵌字|个人汉化|個人漢化|AI翻訳|AI翻译|AI翻譯|完整版|修正版|無修|无修|去码|去碼|扫图|掃圖)\s*[\]\)】）])+\s*$",
 		RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-	/// <summary>用于筛选“标题含有中国翻译 / 汉化 / Chinese（简繁英）”的正则。</summary>
+	/// <summary>用于筛选“标题含有中国翻译 / 中国语 / 汉化 / Chinese（简繁英）”的正则。</summary>
 	private static readonly Regex ChineseTitleRe = new Regex(
-		@"中国翻訳|中国翻译|中國翻譯|中文化|中文版|中文|汉化|漢化|简中|簡中|繁中|简体中文|繁體中文|机翻|機翻|嵌字|\bchinese\b|\bchs\b|\bcht\b",
+		@"中国翻訳|中国翻译|中國翻譯|中国語|中国语|中國語|中国版|中國版|中文化|中文版|中文|中字|汉化|漢化|简中|簡中|繁中|简体中文|繁體中文|简体|繁體|机翻|機翻|嵌字|\bchinese\b|\bchs\b|\bcht\b",
 		RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
 	public static bool HasChineseTag(string title) => !string.IsNullOrEmpty(title) && ChineseTitleRe.IsMatch(title);
