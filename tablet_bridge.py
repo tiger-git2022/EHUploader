@@ -12,6 +12,7 @@
 通信（HTTP，端口默认 38765，同一端口的 UDP 用来让平板自动找到电脑）：
   POST /pair                              配对码换取令牌
   GET  /api/info | /api/folders           电脑信息、批次文件夹
+  GET|POST /api/locate                    查询 gid / 同本作品在电脑上已存在的批次文件夹
   PUT  /api/items/{gid}/files/{name}      上传 {gid}.cbz、ComicInfo.xml（?folder=批次&dir=作品文件夹名&title=标题），边收边显示进度
   POST /api/items/{gid}/received          文件传完，开始解压
   GET  /api/items?gids=1,2                状态
@@ -28,8 +29,10 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -40,12 +43,19 @@ import sys
 import threading
 import time
 import tomllib
+import unicodedata
 import zipfile
 from datetime import datetime
+from difflib import SequenceMatcher
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
 from queue import Queue
 from urllib.parse import parse_qs, unquote, urlparse
+try:
+    from PIL import Image
+except Exception:
+    Image = None
 
 ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "config.toml"
@@ -57,6 +67,8 @@ DISCOVER = b"EHV-TABLET-DISCOVER"
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif", ".jxl"}
 TMP_CROP = re.compile(r"^tmp-\d+-r\d+\.\w+$", re.I)   # 翻译工具修图时留下的小裁切图，不是正文页
 SKIP_DIRS = {"已上传", "老文件", "att-mz", "tests", "pipeline_backups"}
+NON_BATCH_LOCATE_DIRS = {"漫画导读", "漫画导读原材料", "漫画导读资料汇总", "scratch", "v3"}
+DATE_FOLDER_RE = re.compile(r"^\s*(?:(?:19|20)\d{2}[-._]\d{1,2}[-._]\d{1,2}|(?:19|20)\d{6})(?:$|[^\d])")
 SPECIAL_RATIO = 0.65
 BAD_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 GID_RE = re.compile(r"-?\d+")
@@ -66,10 +78,261 @@ CHINESE_TITLE_RE = re.compile(
     re.I,
 )
 
+# 同本漫画聚合：解析 [社团 (作者)] 书名 (原作) [语言/版本]，提取核心书名与作者；结合封面感知哈希聚类
+_LEAD_AUTHOR_RE = re.compile(r"^\s*(?:[\(（][^\)）]*[\)）]\s*)*\[([^\]]+)\]\s*(.*)$")
+_CIRCLE_AUTHOR_RE = re.compile(r"^(.*?)\s*[\(（]([^()（）]+)[\)）]\s*$")
+_BRACKET_TAG_RE = re.compile(r"[\[\(【（][^\]\)】）]*[\]\)】）]")
+_NORM_PUNCT_RE = re.compile(r"[\s\-_~〜～・:：!！?？。、,.…『』「」\"'#▼♡♥☆★♪/\\|]+")
+_NUM_TOKEN_RE = re.compile(r"\d+(?:\.\d+)?")
+_SEQ_MARK_RE = re.compile(
+    r"前編|後編|中編|前篇|后篇|後篇|上巻|下巻|中巻|上篇|下篇|総集編|总集编|最終話|最终话|最終回|最终回|番外|外伝|外传|続|续|壱|弐|参|肆|伍|陸|漆|捌|玖|拾|第一章|第二章|第三章|第四章|第五章|第六章|第七章|第八章|第九章|第十章|特典|資料集|资料集|小冊子|小册子|合集"
+)
+_COVER_HASH_VER = 1
+_DCT8_32 = [
+    [(math.sqrt(1.0 / 32) if k == 0 else math.sqrt(2.0 / 32)) * math.cos(math.pi * (2 * n + 1) * k / 64.0)
+     for n in range(32)]
+    for k in range(8)
+]
+
 
 def has_chinese_tag(text: str | None) -> bool:
     """判断标题/目录名是否包含汉化或中文标记（简繁英）。"""
     return bool(text and CHINESE_TITLE_RE.search(text))
+
+
+def _norm_key(s: str) -> str:
+    return _NORM_PUNCT_RE.sub("", unicodedata.normalize("NFKC", s or "").lower())
+
+
+def _parse_work_identity(title: str) -> tuple[set[str], str, list[str], tuple[str, ...]]:
+    """从标题中提取 (作者/社团规范名集合, 核心书名规范串, 书名中的数字序列, 篇章/上下/总集标记)。"""
+    t = unicodedata.normalize("NFKC", title or "").strip()
+    authors: set[str] = set()
+    rest = t
+    # 某些汉化标题前面还会多套一层 [汉化组] (C94) [社团 (作者)]，最多剥两层，收集非汉化组标签里的作者/社团
+    for _ in range(2):
+        m = _LEAD_AUTHOR_RE.match(rest)
+        if not m:
+            break
+        who = m.group(1).strip()
+        nxt = m.group(2).strip()
+        if not nxt:
+            break
+        rest = nxt
+        if has_chinese_tag(who) and _LEAD_AUTHOR_RE.match(rest):
+            continue
+        ca = _CIRCLE_AUTHOR_RE.match(who)
+        if ca:
+            c = _norm_key(ca.group(1))
+            if c:
+                authors.add(c)
+            for part in re.split(r"[、,/&＆]", ca.group(2)):
+                p = _norm_key(part)
+                if p:
+                    authors.add(p)
+        else:
+            w = _norm_key(who)
+            if w:
+                authors.add(w)
+        break
+    core_raw = _BRACKET_TAG_RE.sub(" ", rest).strip()
+    core_norm = _norm_key(core_raw)
+    nums = _NUM_TOKEN_RE.findall(core_raw)
+    seq_marks = tuple(sorted(set(_SEQ_MARK_RE.findall(core_raw))))
+    return authors, core_norm, nums, seq_marks
+
+
+def _same_author(a1: set[str], a2: set[str]) -> bool:
+    if not a1 or not a2:
+        return False
+    if a1 & a2:
+        return True
+    for x in a1:
+        for y in a2:
+            if min(len(x), len(y)) >= 3 and (x in y or y in x):
+                return True
+    return False
+
+
+def _compute_image_hashes_pil(im) -> list[str]:
+    """从已打开的 Pillow Image 计算 64-bit pHash 与 dHash（十六进制字符串 [ph, dh]）。"""
+    gray = im.convert("L")
+    resample = getattr(Image, "Resampling", Image).BILINEAR
+    # 1) dHash (9x8 水平梯度)
+    im9 = gray.resize((9, 8), resample)
+    px9 = list(im9.getdata())
+    dh = 0
+    for r in range(8):
+        base = r * 9
+        for c in range(8):
+            dh = (dh << 1) | (1 if px9[base + c + 1] > px9[base + c] else 0)
+    # 2) pHash (32x32 2D-DCT 左上 8x8 低频)
+    im32 = gray.resize((32, 32), resample)
+    px32 = list(im32.getdata())
+    # 先对每一行做 8x32 变换，再对每一列做 8x32 变换（总共仅 32*8*32 + 8*8*32 = 10240 次乘加，毫秒级）
+    tmp = [
+        [sum(_DCT8_32[u][x] * px32[y * 32 + x] for x in range(32)) for u in range(8)]
+        for y in range(32)
+    ]
+    low = [
+        sum(_DCT8_32[v][y] * tmp[y][u] for y in range(32))
+        for v in range(8)
+        for u in range(8)
+    ]
+    ac = sorted(low[1:])
+    med = ac[len(ac) // 2]
+    ph = 0
+    for val in low:
+        ph = (ph << 1) | (1 if val > med else 0)
+    return [f"{ph:016x}", f"{dh:016x}"]
+
+
+def _compute_image_hashes(path: Path) -> list[str] | None:
+    """只用 Pillow + 纯 Python 算单张图的 64-bit pHash 与 dHash（十六进制字符串 [ph, dh]）。"""
+    if Image is None:
+        return None
+    try:
+        with Image.open(path) as im:
+            return _compute_image_hashes_pil(im)
+    except Exception:
+        return None
+
+
+def _compute_image_hashes_bytes(data: bytes) -> list[str] | None:
+    if Image is None or not data:
+        return None
+    try:
+        with Image.open(BytesIO(data)) as im:
+            return _compute_image_hashes_pil(im)
+    except Exception:
+        return None
+
+
+def _compute_cbz_cover_hashes(cbz_path: Path) -> list[list[str]]:
+    """直接从 cbz 压缩包内前 2 张图计算封面指纹（不需解压，供新传作品按封面匹配同本归位）。"""
+    if Image is None or not cbz_path.is_file():
+        return []
+    out: list[list[str]] = []
+    try:
+        with zipfile.ZipFile(cbz_path) as z:
+            entries = sorted(
+                (e for e in z.infolist() if not e.is_dir() and is_image(e.filename)),
+                key=lambda e: natural_key(e.filename.replace("\\", "/").rsplit("/", 1)[-1]),
+            )[:2]
+            for e in entries:
+                h = _compute_image_hashes_bytes(z.read(e))
+                if h:
+                    out.append(h)
+    except Exception:
+        return []
+    return out
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _parse_cached_hashes(raw) -> list[tuple[int, int]]:
+    out: list[tuple[int, int]] = []
+    if not isinstance(raw, list):
+        return out
+    for pair in raw:
+        if isinstance(pair, (list, tuple)) and len(pair) == 2:
+            try:
+                out.append((int(pair[0], 16), int(pair[1], 16)))
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def _covers_match(h1: list[tuple[int, int]], h2: list[tuple[int, int]]) -> bool:
+    """比对前 2 页封面指纹（含 p1-p1 及 p1-p2/p2-p1 应对汉化组扉页插页），严格阈值防误判。"""
+    if not h1 or not h2:
+        return False
+    for i1, (ph1, dh1) in enumerate(h1):
+        for i2, (ph2, dh2) in enumerate(h2):
+            if i1 == 1 and i2 == 1:
+                continue
+            ph = (ph1 ^ ph2).bit_count()
+            dh = (dh1 ^ dh2).bit_count()
+            if (ph <= 10 and dh <= 12) or (ph <= 8 and dh <= 14) or (dh <= 6 and ph <= 12):
+                return True
+    return False
+
+
+def _titles_match(id1: tuple[set[str], str, list[str], tuple[str, ...]], zh1: bool,
+                  id2: tuple[set[str], str, list[str], tuple[str, ...]], zh2: bool) -> bool:
+    """标题 + 作者兜底匹配：避免拆错不同卷号/总集篇/同作者不同作品。"""
+    a1, n1, num1, sm1 = id1
+    a2, n2, num2, sm2 = id2
+    if not n1 or not n2 or min(len(n1), len(n2)) < 4:
+        return False
+    if num1 != num2 or sm1 != sm2:
+        return False
+    sa = _same_author(a1, a2)
+    if n1 == n2:
+        return sa or len(n1) >= 6
+    if sa and (zh1 != zh2):
+        short, long = (n1, n2) if len(n1) <= len(n2) else (n2, n1)
+        if len(short) >= 4 and long.startswith(short):
+            return True
+        if len(short) >= 6 and short in long:
+            return True
+        if SequenceMatcher(None, n1, n2).ratio() >= 0.85:
+            return True
+    return False
+
+
+def group_and_sort_items(items: list[dict]) -> list[tuple[dict, int, int]]:
+    """按「传输时间倒序 + 同本聚合」排序，返回 [(item, group_size, group_index)]。"""
+    by_time = sorted(items, key=lambda it: it.get("received", ""), reverse=True)
+    n = len(by_time)
+    if n <= 1:
+        return [(it, 1, 0) for it in by_time]
+    identities = [_parse_work_identity(it.get("title") or it.get("dir") or "") for it in by_time]
+    zh_flags = [has_chinese_tag(it.get("title") or it.get("dir") or "") for it in by_time]
+    hashes = [_parse_cached_hashes(it.get("cover_hashes")) for it in by_time]
+    parent = list(range(n))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            if ra < rb:
+                parent[rb] = ra
+            else:
+                parent[ra] = rb
+
+    for i in range(n):
+        for j in range(i + 1, n):
+            if find(i) == find(j):
+                continue
+            if _covers_match(hashes[i], hashes[j]) or _titles_match(identities[i], zh_flags[i], identities[j], zh_flags[j]):
+                union(i, j)
+
+    clusters: dict[int, list[int]] = {}
+    for i in range(n):
+        clusters.setdefault(find(i), []).append(i)
+    # 组间顺序：按组内最新传输时间（即最小下标 i，因 by_time 已按 received 倒序）排列
+    # 组内顺序：生肉（无汉化标记）在前，汉化版在后；同类按传输时间倒序
+    ordered: list[tuple[dict, int, int]] = []
+    for root_idx in sorted(clusters.keys()):
+        members = clusters[root_idx]
+        if len(members) > 1:
+            members.sort(key=lambda idx: (1 if zh_flags[idx] else 0, idx))
+        size = len(members)
+        for pos, idx in enumerate(members):
+            ordered.append((by_time[idx], size, pos))
+    return ordered
 
 
 def is_gid(s: str) -> bool:
@@ -334,13 +597,21 @@ class Bridge:
             return []
         return sorted((p for p in res.iterdir() if p.is_file() and is_image(p.name)), key=lambda p: natural_key(p.name))
 
-    def view(self, it: dict) -> dict:
+    def view(self, it: dict, group_id: str | None = None, group_size: int = 1, group_index: int = 0) -> dict:
         """给平板和界面看的一条：状态加上当前译图数量。"""
-        out = {k: it.get(k) for k in ("gid", "title", "folder", "dir", "state", "message", "pages", "translated", "device", "updated")}
+        out = {k: it.get(k) for k in ("gid", "title", "folder", "dir", "state", "message", "pages", "translated", "device", "received", "updated")}
         if it.get("state") in ("waiting", "error", "ready", "taken", "stopped"):
             out["translated_now"] = len(self.result_images(it))
         # 送回平板几次（第几版）；记次数之前就取回过的旧记录算 1 次
         out["taken_count"] = int(it.get("taken_count") or (1 if it.get("state") == "taken" else 0))
+        if group_size > 1:
+            out["group_id"] = group_id or str(it.get("gid"))
+            out["group_size"] = group_size
+            out["group_index"] = group_index
+        else:
+            out["group_id"] = ""
+            out["group_size"] = 1
+            out["group_index"] = 0
         return out
 
     def keep_taken_count(self, gid: str) -> None:
@@ -380,6 +651,136 @@ class Bridge:
                              "mtime": int(d.stat().st_mtime)})
         rows.sort(key=lambda r: natural_key(r["name"]), reverse=True)
         return {"folders": rows, "suggest": today, "root": str(self.root)}
+
+    def _batch_dirs_for_locate(self) -> list[Path]:
+        """返回可用于自动归位查找的批次目录列表：日期目录优先（新到旧），跳过辅助/归档目录。"""
+        if not self.root.is_dir():
+            return []
+        dated, others = [], []
+        for d in self.root.iterdir():
+            if (not d.is_dir() or d.name.startswith((".", "_"))
+                    or d.name in SKIP_DIRS or d.name in NON_BATCH_LOCATE_DIRS or is_gid(d.name)):
+                continue
+            if DATE_FOLDER_RE.match(d.name):
+                dated.append(d)
+            else:
+                others.append(d)
+        dated.sort(key=lambda d: natural_key(d.name), reverse=True)
+        others.sort(key=lambda d: natural_key(d.name), reverse=True)
+        return dated + others
+
+    def _find_gid_dir_in_batch(self, batch_dir: Path, gid: str) -> tuple[bool, str | None]:
+        """检查某批次目录下是否存在该 gid 的工作文件夹或作品文件夹，返回 (是否存在, 已有作品文件夹名)。"""
+        if not batch_dir.is_dir():
+            return False, None
+        has_work = (batch_dir / gid).is_dir()
+        found_dir: str | None = None
+        prefix = f"{gid}-"
+        try:
+            for sub in batch_dir.iterdir():
+                if sub.is_dir() and sub.name.startswith(prefix):
+                    found_dir = sub.name
+                    break
+        except OSError:
+            pass
+        return (has_work or found_dir is not None), found_dir
+
+    def locate_existing(
+        self,
+        gid: str,
+        title: str = "",
+        dirname: str = "",
+        cover_hashes: list[list[str]] | None = None,
+    ) -> dict | None:
+        """查找该 gid（或同本不同 gid 的生肉/汉化姐妹本）在电脑上已存在的批次文件夹。
+        返回 {"folder", "dir", "match": "gid"|"same_work", "matched_gid", "matched_title", "source"} 或 None。
+        """
+        gid_s = str(gid)
+        # 1) 同 gid：优先查 tablet_state.json 且验证磁盘仍存在该作品
+        it = self.state.item(gid_s)
+        if it and it.get("folder"):
+            old_folder = str(it["folder"])
+            if old_folder not in SKIP_DIRS and old_folder not in NON_BATCH_LOCATE_DIRS:
+                batch_dir = self.root / old_folder
+                old_dir = str(it.get("dir") or "")
+                exists_exact = bool(old_dir and (batch_dir / old_dir).is_dir())
+                exists_any, disk_dir = self._find_gid_dir_in_batch(batch_dir, gid_s)
+                if exists_exact or exists_any:
+                    return {
+                        "folder": old_folder,
+                        "dir": old_dir if exists_exact else disk_dir,
+                        "match": "gid",
+                        "matched_gid": int(gid_s),
+                        "matched_title": it.get("title") or old_dir or gid_s,
+                        "source": "state",
+                    }
+
+        # 2) 同 gid：扫描磁盘上的批次目录（覆盖已彻底清除记录或在外部放进来的作品）
+        for batch_dir in self._batch_dirs_for_locate():
+            exists_any, disk_dir = self._find_gid_dir_in_batch(batch_dir, gid_s)
+            if exists_any:
+                return {
+                    "folder": batch_dir.name,
+                    "dir": disk_dir,
+                    "match": "gid",
+                    "matched_gid": int(gid_s),
+                    "matched_title": (disk_dir[len(gid_s) + 1:] if disk_dir and disk_dir.startswith(f"{gid_s}-") else gid_s),
+                    "source": "disk",
+                }
+
+        # 3) 同本不同 gid（生肉 <-> 汉化版）：先比对封面指纹，再比对规范化标题+作者
+        req_text = title or (dirname[len(gid_s) + 1:] if dirname.startswith(f"{gid_s}-") else dirname)
+        req_id = _parse_work_identity(req_text) if req_text else (set(), "", [], ())
+        req_zh = has_chinese_tag(req_text) if req_text else False
+        req_hashes = _parse_cached_hashes(cover_hashes) if cover_hashes else []
+        if not req_hashes and not req_id[1]:
+            return None
+
+        candidates: list[tuple[tuple, dict]] = []
+        with self.state.lock:
+            all_items = list(self.state.items.values())
+        for other in all_items:
+            ogid = str(other.get("gid", ""))
+            if not ogid or ogid == gid_s:
+                continue
+            ofolder = str(other.get("folder") or "")
+            if (not ofolder or ofolder in SKIP_DIRS or ofolder in NON_BATCH_LOCATE_DIRS
+                    or ofolder.startswith((".", "_"))):
+                continue
+            batch_dir = self.root / ofolder
+            odir = str(other.get("dir") or "")
+            if not ((batch_dir / ogid).is_dir() or (odir and (batch_dir / odir).is_dir())):
+                continue
+            other_text = other.get("title") or odir or ""
+            other_hashes = _parse_cached_hashes(other.get("cover_hashes"))
+            by_cover = bool(req_hashes and other_hashes and _covers_match(req_hashes, other_hashes))
+            by_title = False
+            if not by_cover and req_id[1] and other_text:
+                other_id = _parse_work_identity(other_text)
+                other_zh = has_chinese_tag(other_text)
+                by_title = _titles_match(req_id, req_zh, other_id, other_zh)
+            if not (by_cover or by_title):
+                continue
+            other_is_zh = has_chinese_tag(other_text)
+            # 排序优先级（越大越优先）：未移出 > 封面命中 > 生肉优先 > 最近接收
+            score = (
+                0 if other.get("hidden") else 1,
+                1 if by_cover else 0,
+                0 if other_is_zh else 1,
+                other.get("received") or "",
+            )
+            candidates.append((score, {
+                "folder": ofolder,
+                "dir": None,   # 同本不同 gid 保留各自独立的 {gid}-... 目录
+                "match": "same_work",
+                "matched_gid": int(ogid),
+                "matched_title": other.get("title") or odir or ogid,
+                "source": "state",
+            }))
+        if not candidates:
+            return None
+        candidates.sort(key=lambda x: x[0], reverse=True)
+        return candidates[0][1]
 
     # ---- 任务 ----
 
@@ -421,11 +822,79 @@ class Bridge:
         return sum(1 for it in self.state.items.values() if it.get("hidden"))
 
     def changed(self) -> None:
-        emit("tablet_items", items=[self.view(it) for it in self.sorted_items()], hidden_count=self.hidden_count())
+        emit("tablet_items", items=self.sorted_views(), hidden_count=self.hidden_count())
 
     def sorted_items(self) -> list[dict]:
         items = [it for it in self.state.items.values() if not it.get("hidden")]
         return sorted(items, key=lambda it: it.get("received", ""), reverse=True)
+
+    def sorted_views(self) -> list[dict]:
+        """返回按「传输时间倒序 + 同本聚合」排好的列表视图（每条带 group_id / group_size / group_index / received）。"""
+        items = [it for it in self.state.items.values() if not it.get("hidden")]
+        grouped = group_and_sort_items(items)
+        out: list[dict] = []
+        cur_group_id = ""
+        for it, gsize, gidx in grouped:
+            if gsize > 1:
+                if gidx == 0:
+                    cur_group_id = str(it.get("gid"))
+                out.append(self.view(it, group_id=cur_group_id, group_size=gsize, group_index=gidx))
+            else:
+                out.append(self.view(it))
+        return out
+
+    def compute_cover_hashes(self, it: dict) -> list[list[str]]:
+        """读取解压目录前 2 张图计算封面感知哈希（应对汉化组插扉页），无原图返回空列表。"""
+        if not it.get("folder") or not it.get("dir"):
+            return []
+        _, _, work = self.paths(it)
+        if not work.is_dir():
+            return []
+        try:
+            imgs = sorted(
+                (p for p in work.iterdir() if p.is_file() and is_image(p.name)),
+                key=lambda p: natural_key(p.name),
+            )[:2]
+        except OSError:
+            return []
+        out: list[list[str]] = []
+        for p in imgs:
+            h = _compute_image_hashes(p)
+            if h:
+                out.append(h)
+        return out
+
+    def update_cover_hashes(self, gid: str, save: bool = True) -> bool:
+        it = self.state.item(gid)
+        if not it:
+            return False
+        hs = self.compute_cover_hashes(it)
+        if not hs:
+            return False
+        self.state.update(gid, save=save, cover_hashes=hs, cover_hash_ver=_COVER_HASH_VER)
+        return True
+
+    def backfill_cover_hashes(self) -> None:
+        """后台为在列且缺少封面指纹的作品补算哈希并持久化，算完后自动推送最新聚合顺序。"""
+        if Image is None:
+            return
+        with self.state.lock:
+            targets = [
+                str(it["gid"]) for it in self.state.items.values()
+                if not it.get("hidden")
+                and it.get("state") not in ("receiving", "extract_queued", "extracting")
+                and (it.get("cover_hash_ver") != _COVER_HASH_VER or not it.get("cover_hashes"))
+            ]
+        if not targets:
+            return
+        filled = 0
+        for gid in targets:
+            if self.update_cover_hashes(gid, save=False):
+                filled += 1
+        if filled:
+            self.state.save()
+            log(f"已为 {filled} 本作品补算封面指纹，刷新同本聚合顺序")
+            self.changed()
 
     def hidden_items(self) -> list[dict]:
         items = [it for it in self.state.items.values() if it.get("hidden")]
@@ -437,23 +906,61 @@ class Bridge:
         self.state.update(gid, state="extracting", message="正在解压")
         self.changed()
         with self.unpack_lock:
-            n = self.unpack(it)
-        log(f"{gid} 解压 {n} 张 → {work}")
-        self.state.update(gid, pages=n)
+            stats = self.unpack(it)
+        n = stats["pages"]
+        is_reupload = (stats["unchanged"] > 0 or stats["changed"] > 0 or stats["removed"] > 0)
+        diff_parts = []
+        if stats["changed"]:
+            diff_parts.append(f"更新 {stats['changed']} 页")
+        if stats["added"]:
+            diff_parts.append(f"新增 {stats['added']} 页")
+        if stats["removed"]:
+            diff_parts.append(f"清理删减 {stats['removed']} 页")
+        if stats["unchanged"]:
+            diff_parts.append(f"未变 {stats['unchanged']} 页")
+        diff_text = "，".join(diff_parts)
+        if is_reupload:
+            log(f"{gid} 增量解压 {n} 张（{diff_text}，清理旧产物 {stats['invalidated_files']} 个）→ {work}")
+        else:
+            log(f"{gid} 解压 {n} 张 → {work}")
+        hs = self.compute_cover_hashes(it)
+        extra = {"pages": n}
+        if hs:
+            extra["cover_hashes"] = hs
+            extra["cover_hash_ver"] = _COVER_HASH_VER
+        self.state.update(gid, **extra)
         if (self.state.item(gid) or {}).get("state") != "extracting":
             return   # 解压期间在界面上点了识别原文等：那个任务会接着做，不要把状态改回去
         py, problem = mtu_python()
         if self.ocr and py:
             if has_chinese_tag(it.get("title") or it.get("dir") or ""):
                 log(f"{gid} 标题含汉化/中文标记，跳过自动识别原文")
-                self.state.update(gid, state="waiting", message="标题含汉化/中文标记，已跳过自动识别原文")
+                self.state.update(gid, state="waiting", message="标题含汉化/中文标记，已跳过自动识别原文", partial=None)
                 emit("tablet_notice", text=f"收到 {it.get('title') or gid}，已解压到 {it['folder']}\\{gid}（已含汉化/中文标记，跳过自动识别）")
             else:
-                self.jobs.put(("ocr", gid))
-                self.state.update(gid, state="ocr_queued", message="已解压，等待识别原文")
+                ocr_done, total_pages = self._ocr_coverage(work, clean_dangling=True)
+                need = max(0, total_pages - ocr_done)
+                if total_pages > 0 and need == 0:
+                    if stats["removed"]:
+                        msg = f"已清理删减的 {stats['removed']} 页，其余 {total_pages} 页已有识图，已跳过重复识图"
+                    else:
+                        msg = f"原图无变化且已有识图（共 {total_pages} 页），已跳过重复识图"
+                    log(f"{gid} {msg}")
+                    self.state.update(gid, state="waiting", message=msg, partial=None, ocr_reuse=None, ocr_need=None)
+                    emit("tablet_notice", text=f"{it.get('title') or gid}：{msg}")
+                elif ocr_done > 0:
+                    msg = f"已增量解压（需识图 {need} 页，复用 {ocr_done} 页），等待识别原文"
+                    self.state.update(gid, state="ocr_queued", message=msg, partial="ocr", ocr_reuse=ocr_done, ocr_need=need)
+                    self.jobs.put(("ocr", gid))
+                else:
+                    self.state.update(gid, state="ocr_queued", message="已解压，等待识别原文", partial=None, ocr_reuse=None, ocr_need=None)
+                    self.jobs.put(("ocr", gid))
         else:
             # 打开了自动识别却跑不了：写明原因，不能只说「等你翻译」
-            self.state.update(gid, state="waiting", message="等你翻译" if not self.ocr else f"没有自动识别原文：{problem}")
+            wait_msg = "等你翻译" if not self.ocr else f"没有自动识别原文：{problem}"
+            if is_reupload and not self.ocr:
+                wait_msg = f"已更新（{diff_text}），等你翻译"
+            self.state.update(gid, state="waiting", message=wait_msg, partial=None, ocr_reuse=None, ocr_need=None)
             emit("tablet_notice", text=f"收到 {it.get('title') or gid}，已解压到 {it['folder']}\\{gid}"
                  + ("" if not self.ocr else f"（没有自动识别原文：{problem}）"))
 
@@ -498,29 +1005,179 @@ class Bridge:
             if not cbz.is_file():
                 raise RuntimeError(f"还没解压，也找不到 {cbz}，请在平板上重新发送")
             log(f"{gid} 还没解压，先解压再继续")
-            n = self.unpack(it)
+            n = self.unpack(it)["pages"]
         log(f"{gid} 解压 {n} 张 → {work}")
-        self.state.update(gid, pages=n)
+        hs = self.compute_cover_hashes(it)
+        extra = {"pages": n}
+        if hs:
+            extra["cover_hashes"] = hs
+            extra["cover_hash_ver"] = _COVER_HASH_VER
+        self.state.update(gid, **extra)
 
-    def unpack(self, it: dict) -> int:
-        """把 cbz 里的图片解压到工作文件夹，返回张数。调用方持有 unpack_lock。"""
+    @staticmethod
+    def _invalidate_stems(work: Path, stems: set[str]) -> int:
+        """删除变动/新增/删减页在 manga_translator_work 下对应的旧识别、原文、译文与渲染产物。"""
+        if not stems:
+            return 0
+        mtw = work / "manga_translator_work"
+        if not mtw.is_dir():
+            return 0
+        removed = 0
+        targets: list[Path] = []
+        jdir = mtw / "json"
+        if jdir.is_dir():
+            want_json = {f"{s}_translations.json" for s in stems}
+            for p in jdir.iterdir():
+                if p.is_file() and p.name.lower() in want_json:
+                    targets.append(p)
+        odir = mtw / "originals"
+        if odir.is_dir():
+            want_orig = {f"{s}_original" for s in stems}
+            for p in odir.iterdir():
+                if p.is_file() and p.stem.lower() in want_orig:
+                    targets.append(p)
+        tdir = mtw / "translations"
+        if tdir.is_dir():
+            want_tr = {f"{s}_translated" for s in stems}
+            for p in tdir.iterdir():
+                if p.is_file() and p.stem.lower() in want_tr:
+                    targets.append(p)
+        rdir = mtw / "result"
+        if rdir.is_dir():
+            for p in rdir.iterdir():
+                if p.is_file() and is_image(p.name) and p.stem.lower() in stems:
+                    targets.append(p)
+        idir = mtw / "inpainted"
+        if idir.is_dir():
+            want_inp = stems | {f"{s}_inpainted" for s in stems}
+            for p in idir.iterdir():
+                if p.is_file() and is_image(p.name) and p.stem.lower() in want_inp:
+                    targets.append(p)
+        ydir = mtw / "yolo_labels"
+        if ydir.is_dir():
+            for p in ydir.iterdir():
+                if p.is_file() and p.stem.lower() in stems:
+                    targets.append(p)
+        tmp_render = mtw / "_tablet_render"
+        if tmp_render.is_dir():
+            for p in tmp_render.rglob("*"):
+                if p.is_file() and is_image(p.name) and p.stem.lower() in stems:
+                    targets.append(p)
+        for p in targets:
+            try:
+                retry_locked(lambda p=p: p.unlink(missing_ok=True), timeout=5.0)
+                removed += 1
+            except OSError as e:
+                log(f"清理旧产物失败 {p}：{e}")
+        return removed
+
+    @staticmethod
+    def _ocr_coverage(work: Path, clean_dangling: bool = False) -> tuple[int, int]:
+        """统计当前原图中有多少页已同时具备 originals/*_original.* 与 json/*_translations.json。
+        clean_dangling=True 时清理有 originals 却缺 json 的半截记录，避免 MTU 误跳过。
+        """
+        if not work.is_dir():
+            return 0, 0
+        page_stems = {p.stem.lower() for p in work.iterdir() if p.is_file() and is_image(p.name)}
+        if not page_stems:
+            return 0, 0
+        mtw = work / "manga_translator_work"
+        jdir = mtw / "json"
+        odir = mtw / "originals"
+        json_stems: set[str] = set()
+        if jdir.is_dir():
+            for p in jdir.iterdir():
+                low = p.name.lower()
+                if p.is_file() and low.endswith("_translations.json"):
+                    json_stems.add(low[:-len("_translations.json")])
+        orig_by_stem: dict[str, list[Path]] = {}
+        if odir.is_dir():
+            for p in odir.iterdir():
+                low_stem = p.stem.lower()
+                if p.is_file() and low_stem.endswith("_original"):
+                    orig_by_stem.setdefault(low_stem[:-len("_original")], []).append(p)
+        done = 0
+        for s in page_stems:
+            has_j = s in json_stems
+            has_o = s in orig_by_stem
+            if has_j and has_o:
+                done += 1
+            elif has_o and not has_j and clean_dangling:
+                for p in orig_by_stem[s]:
+                    try:
+                        p.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+        return done, len(page_stems)
+
+    def unpack(self, it: dict) -> dict:
+        """按页比对把 cbz 里的图片同步解压到工作文件夹：
+        - 内容与文件名完全未变的页：跳过重写，完整保留 manga_translator_work 里的识别/译文/译图；
+        - 内容变化、换扩展名或新增的页：覆盖写入，并清除该页旧识别/译图产物以便增量重识；
+        - 新 cbz 里已删减的旧页：从工作文件夹根目录删除旧原图，并清理其孤儿产物。
+        调用方持有 unpack_lock。"""
         gid = str(it["gid"])
         _, cbz, work = self.paths(it)
         work.mkdir(parents=True, exist_ok=True)
+        old_images: dict[str, list[Path]] = {}
+        for p in work.iterdir():
+            if p.is_file() and is_image(p.name):
+                old_images.setdefault(p.stem.lower(), []).append(p)
         n = 0
+        unchanged = 0
+        changed = 0
+        added = 0
+        removed = 0
+        new_stems: set[str] = set()
+        dirty_stems: set[str] = set()
         shown = time.monotonic()
         with zipfile.ZipFile(cbz) as z:
             entries = [e for e in z.infolist() if not e.is_dir() and is_image(e.filename)]
             for e in entries:
                 name = safe_name(e.filename.replace("\\", "/").rsplit("/", 1)[-1])
-                with z.open(e) as src, (work / name).open("wb") as dst:
-                    shutil.copyfileobj(src, dst, 1 << 20)
+                stem = Path(name).stem.lower()
+                raw = z.read(e)
+                existing = old_images.get(stem, [])
+                same = False
+                if len(existing) == 1 and existing[0].name == name:
+                    try:
+                        if existing[0].stat().st_size == len(raw):
+                            same = (_sha256_file(existing[0]) == hashlib.sha256(raw).hexdigest())
+                    except OSError:
+                        same = False
+                if same:
+                    unchanged += 1
+                else:
+                    for old_p in existing:
+                        if old_p.name != name:
+                            try:
+                                retry_locked(lambda p=old_p: p.unlink(missing_ok=True), timeout=5.0)
+                            except OSError as err:
+                                log(f"{gid} 清理旧原图失败 {old_p.name}：{err}")
+                    (work / name).write_bytes(raw)
+                    if existing:
+                        changed += 1
+                    else:
+                        added += 1
+                    dirty_stems.add(stem)
+                new_stems.add(stem)
                 n += 1
                 if time.monotonic() - shown >= 0.5:
                     shown = time.monotonic()
                     self.state.update(gid, save=False, message=f"正在解压 {n}/{len(entries)} 页")
                     self.changed()
-        return n
+        for stem, paths in old_images.items():
+            if stem not in new_stems:
+                for old_p in paths:
+                    try:
+                        retry_locked(lambda p=old_p: p.unlink(missing_ok=True), timeout=5.0)
+                    except OSError as err:
+                        log(f"{gid} 清理已删减旧原图失败 {old_p.name}：{err}")
+                removed += 1
+                dirty_stems.add(stem)
+        inv = self._invalidate_stems(work, dirty_stems)
+        return {"pages": n, "unchanged": unchanged, "changed": changed, "added": added,
+                "removed": removed, "invalidated_files": inv}
 
     def run_mtu(self, gid: str, work: Path, cli: dict, conf_name: str, extra: list[str] = (), no_translator: bool = False,
                 label: str = "", done=None) -> str | None:
@@ -601,11 +1258,25 @@ class Bridge:
         gid = str(it["gid"])
         _, _, work = self.paths(it)
         self.ensure_extracted(it)
-        # 上次停止或被打断的接着识别（已经有原文的页跳过），否则全部重新识别
+        # 上次停止/被打断或增量更新时接着识别（已经有原文的页跳过），否则全部重新识别
         resume = it.get("partial") == "ocr"
-        self.state.update(gid, state="ocr", message="正在接着识别原文" if resume else "正在识别原文", partial="ocr")
+        reused_before = 0
+        need_before = 0
+        if resume:
+            reused_before, total_now = self._ocr_coverage(work, clean_dangling=True)
+            need_before = max(0, total_now - reused_before)
+            if total_now > 0 and need_before == 0:
+                msg = f"全部 {total_now} 页已有原文识别，已跳过重复识图"
+                log(f"{gid} {msg}")
+                self.state.update(gid, state="waiting", message=msg, partial=None, ocr_reuse=None, ocr_need=None)
+                return
+        is_incremental = resume and bool(it.get("ocr_reuse"))
+        start_msg = (f"正在增量识别原文（需识图 {need_before} 页，复用 {reused_before} 页）"
+                     if is_incremental else ("正在接着识别原文" if resume else "正在识别原文"))
+        self.state.update(gid, state="ocr", message=start_msg, partial="ocr")
         self.changed()
-        log(f"{gid} 用 manga-translator-ui {'接着' if resume else ''}识别原文：{work}")
+        mode_lbl = f"增量（需 {need_before} 页，复用 {reused_before} 页）" if is_incremental else ("接着" if resume else "")
+        log(f"{gid} 用 manga-translator-ui {mode_lbl}识别原文：{work}")
         t = time.time()
         jdir = work / "manga_translator_work" / "json"
         start = 0 if resume else time.time() - 1
@@ -614,8 +1285,11 @@ class Bridge:
         device = self.run_mtu(gid, work, dict(template=True, save_text=True, save_to_source_dir=True, overwrite=not resume),
                               "tablet_ocr.json", no_translator=True, label="正在识别原文", done=done)
         log(f"{gid} 识别原文完成（{device or '没看出用的 GPU 还是 CPU'}），用时 {int(time.time() - t)} 秒")
-        self.state.update(gid, state="waiting", message=f"原文已识别（{device + '，' if device else ''}用时 {elapsed(t)}），等你翻译",
-                          partial=None)
+        if is_incremental:
+            done_msg = f"增量识别完成（更新 {need_before} 页，复用 {reused_before} 页，{device + '，' if device else ''}用时 {elapsed(t)}），等你翻译"
+        else:
+            done_msg = f"原文已识别（{device + '，' if device else ''}用时 {elapsed(t)}），等你翻译"
+        self.state.update(gid, state="waiting", message=done_msg, partial=None, ocr_reuse=None, ocr_need=None)
         emit("tablet_notice", text=f"{it.get('title') or gid} 的原文识别好了，可以开始翻译")
 
     def render(self, it: dict) -> None:
@@ -824,6 +1498,27 @@ class Handler(BaseHTTPRequestHandler):
                                    "version": VERSION, "ocr": b.ocr})
         if parts == ["api", "folders"]:
             return self.send_json(b.folders())
+        if parts == ["api", "locate"] and method in ("GET", "POST"):
+            if method == "POST":
+                raw_items = self.body_json().get("items") or []
+                queries = [
+                    (str(x.get("gid")), str(x.get("title") or ""), str(x.get("dir") or ""))
+                    for x in raw_items if isinstance(x, dict) and is_gid(str(x.get("gid", "")))
+                ]
+            else:
+                queries = [(g, "", "") for g in q.get("gids", "").split(",") if is_gid(g)]
+            matches = []
+            for g, t, d in queries:
+                loc = b.locate_existing(g, title=t, dirname=d)
+                if loc:
+                    matches.append({
+                        "gid": int(g),
+                        "folder": loc["folder"],
+                        "match": loc["match"],
+                        "matched_gid": loc["matched_gid"],
+                        "matched_title": loc["matched_title"],
+                    })
+            return self.send_json({"matches": matches})
         if parts == ["api", "ready"] and method == "GET":
             rows = [b.view(it) for it in b.sorted_items() if it.get("state") == "ready"]
             return self.send_json({"items": rows})
@@ -842,16 +1537,27 @@ class Handler(BaseHTTPRequestHandler):
             name = rest[1]
             if name not in (f"{gid}.cbz", "ComicInfo.xml"):
                 return self.fail(400, "只收 cbz 和 ComicInfo.xml")
-            folder, dirname = safe_name(q["folder"]), safe_name(q.get("dir") or gid)
-            if not dirname.startswith(f"{gid}-"):
-                dirname = safe_name(f"{gid}-{dirname}")
+            req_folder, req_dir = safe_name(q["folder"]), safe_name(q.get("dir") or gid)
+            if not req_dir.startswith(f"{gid}-"):
+                req_dir = safe_name(f"{gid}-{req_dir}")
             if (b.state.item(gid) or {}).get("state") in ("extracting", "ocr", "rendering", "packing"):
                 return self.fail(409, "电脑正在处理这一本，等一会儿再发")
-            dest = b.root / folder / dirname
-            dest.mkdir(parents=True, exist_ok=True)
             n = int(self.headers["Content-Length"])
             what = "漫画" if name.endswith(".cbz") else name
             title = str(q.get("title") or "")[:300]
+            loc = b.locate_existing(gid, title=title, dirname=req_dir)
+            if name == "ComicInfo.xml":
+                # ComicInfo.xml 总是在 cbz 之后发来；如果刚刚收 cbz 时按封面归位到了别的文件夹，优先跟随 state 里的最终位置
+                cur = b.state.item(gid)
+                if cur and cur.get("folder") and cur.get("dir"):
+                    folder = str(cur["folder"])
+                    dirname = str(cur["dir"])
+                else:
+                    folder = loc["folder"] if loc else req_folder
+                    dirname = (loc["dir"] or req_dir) if (loc and loc["match"] == "gid") else req_dir
+            else:
+                folder = loc["folder"] if loc else req_folder
+                dirname = (loc["dir"] or req_dir) if (loc and loc["match"] == "gid") else req_dir
             extra = {"title": title} if title else {}
             if name.endswith(".cbz"):
                 extra["received"] = datetime.now().isoformat(timespec="seconds")   # 收的时候就排在列表最上面
@@ -862,7 +1568,10 @@ class Handler(BaseHTTPRequestHandler):
             if name.endswith(".cbz"):
                 log(f"{device} 正在发来 {gid}（{human_size(n)}）：{folder}\\{dirname}")
                 emit("tablet_notice", text=f"{device} 正在发来 {title or gid}（{human_size(n)}）")
-            part = dest / (name + ".part")
+            # 先落盘到根目录下的 .tmp_upload 暂存，收完并做完封面同本检测后再原子移入最终批次目录，绝不留下空文件夹
+            stage_dir = b.root / ".tmp_upload"
+            stage_dir.mkdir(parents=True, exist_ok=True)
+            part = stage_dir / f"{gid}_{safe_name(name)}.part"
             shown = time.monotonic()
             try:
                 with part.open("wb") as f:
@@ -899,6 +1608,18 @@ class Handler(BaseHTTPRequestHandler):
                         b.state.update(gid, state="error", message="收到的 cbz 打不开，请在平板上重新发送")
                         b.changed()
                         raise ValueError("收到的 cbz 打不开") from e
+                    # 若按 gid 与标题都没命中，再读取 cbz 前 2 页封面指纹匹配已存在的同本作品（应对生肉/汉化完全不同命名）
+                    if loc is None:
+                        cbz_hashes = _compute_cbz_cover_hashes(part)
+                        if cbz_hashes:
+                            cover_loc = b.locate_existing(gid, title=title, dirname=req_dir, cover_hashes=cbz_hashes)
+                            if cover_loc:
+                                loc = cover_loc
+                                folder = cover_loc["folder"]
+                                b.state.update(gid, save=False, folder=folder, dir=dirname)
+                dest = b.root / folder / dirname
+                dest.mkdir(parents=True, exist_ok=True)
+                if name.endswith(".cbz"):
                     old = dest / f"{gid}.original.cbz"
                     if old.exists():
                         retry_locked(lambda: old.unlink(missing_ok=True), on_wait=waiting)   # 重新发来的：以新的为原版
@@ -908,9 +1629,19 @@ class Handler(BaseHTTPRequestHandler):
                 b.state.update(gid, state="error", message=f"已收完但保存失败（{e}），请在平板上重试")
                 b.changed()
                 raise ValueError(f"电脑已收完但保存失败：{e}") from e
-            b.state.update(gid, state="receiving", message=f"已收到{what}（{human_size(n)}），等平板说传完")
+            relocated = (folder != req_folder)
+            if relocated and name.endswith(".cbz") and loc:
+                if loc["match"] == "gid":
+                    log(f"{gid} 已存在于 {folder}，自动归位覆盖原位置（平板原选 {req_folder}，未重复创建）")
+                    emit("tablet_notice", text=f"{title or gid} 已自动归位到原文件夹 {folder}（未在 {req_folder} 重复创建）")
+                else:
+                    log(f"{gid} 匹配到同本作品 {loc['matched_gid']} 位于 {folder}，自动归位到同一文件夹（平板原选 {req_folder}）")
+                    emit("tablet_notice", text=f"{title or gid} 匹配到同本作品，已自动归位到 {folder}")
+            b.state.update(gid, state="receiving", folder=folder, dir=dirname,
+                           message=f"已收到{what}（{human_size(n)}），等平板说传完")
             b.changed()
-            return self.send_json({"ok": True, "bytes": n})
+            return self.send_json({"ok": True, "bytes": n, "folder": folder, "dir": dirname,
+                                   "relocated": relocated, "match": loc["match"] if loc else None})
         if rest == ["received"] and method == "POST":
             data = self.body_json()
             it = b.state.item(gid)
@@ -983,7 +1714,7 @@ class Handler(BaseHTTPRequestHandler):
     def local(self, method: str, parts: list[str], q: dict) -> None:
         b = self.bridge
         if parts == ["items"]:
-            return self.send_json({"items": [b.view(it) for it in b.sorted_items()], "code": b.code,
+            return self.send_json({"items": b.sorted_views(), "code": b.code,
                                    "online": b.online(), "paired": len(b.state.data["tokens"]),
                                    "hidden_count": b.hidden_count()})
         if parts == ["hidden"] and method == "GET":
@@ -1001,6 +1732,7 @@ class Handler(BaseHTTPRequestHandler):
                 b.state.update(g, **kv)
                 restored.append(it["gid"])
             if restored:
+                threading.Thread(target=b.backfill_cover_hashes, daemon=True).start()
                 log(f"已从已移出记录恢复 {len(restored)} 本：{', '.join(map(str, restored))}")
                 b.changed()
             return self.send_json({"ok": True, "restored": restored})
@@ -1052,7 +1784,8 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     state, message = queued[parts[0]]
                     b.keep_taken_count(g)
-                    b.state.update(g, state=state, message=message)
+                    extra_kv = {"ocr_reuse": None, "ocr_need": None} if parts[0] == "ocr" else {}
+                    b.state.update(g, state=state, message=message, **extra_kv)
                     b.jobs.put((parts[0], g))
             b.changed()
             return self.send_json({"ok": True})
@@ -1195,6 +1928,7 @@ def main() -> None:
     log(f"平板收发已开启：{', '.join(ips) or '本机'} 端口 {args.port}，收到的漫画放进 {root}")
     emit("tablet_ready", port=args.port, ips=ips, name=socket.gethostname(), code=bridge.code, root=str(root))
     bridge.changed()
+    threading.Thread(target=bridge.backfill_cover_hashes, daemon=True).start()
     server.serve_forever()
 
 

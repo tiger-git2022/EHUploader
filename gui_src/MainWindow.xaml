@@ -1,4 +1,4 @@
-﻿<ui:FluentWindow xmlns:local="clr-namespace:EHUploader" x:Class="EHUploader.MainWindow"
+<ui:FluentWindow xmlns:local="clr-namespace:EHUploader" x:Class="EHUploader.MainWindow"
                  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
@@ -636,6 +636,11 @@
                                         <ComboBoxItem Content="含汉化 / 中文"/>
                                         <ComboBoxItem Content="不含汉化 / 中文"/>
                                     </ComboBox>
+                                    <ComboBox x:Name="TabletSortMode" Width="142" Margin="6,0,0,0" SelectedIndex="0" SelectionChanged="TabletSortMode_Changed"
+                                              ToolTip="同本聚合：按每组最新传输时间倒序，把同一本漫画的生肉与汉化版排在一起（封面指纹 + 书名/作者自动识别）">
+                                        <ComboBoxItem Content="同本聚合排序"/>
+                                        <ComboBoxItem Content="纯按传输顺序"/>
+                                    </ComboBox>
                                     <ui:Button Content="全选筛选" Margin="6,0,0,0" Padding="10,5" Click="TabletCheckVisible_Click"
                                                ToolTip="勾选当前筛选显示出来的全部作品"/>
                                     <ui:Button x:Name="TabletClearCheckButton" Content="清空勾选" Margin="6,0,0,0" Padding="10,5" Click="TabletClearChecks_Click" IsEnabled="False"/>
@@ -670,23 +675,9 @@
                                  以前最后一本在渲染时，行高随进度文字反复变化，按行滚动的列表在底部来回跳。 -->
                             <DataGrid x:Name="TabletGrid" RowStyle="{StaticResource StableRow}" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" CanUserAddRows="False"
                                       SelectionMode="Extended" MouseDoubleClick="TabletGrid_DoubleClick" MinRowHeight="116"
+                                      PreviewMouseRightButtonDown="TabletGrid_PreviewMouseRightButtonDown"
+                                      PreviewMouseRightButtonUp="TabletGrid_PreviewMouseRightButtonUp"
                                       VirtualizingPanel.ScrollUnit="Pixel">
-                                <DataGrid.ContextMenu>
-                                    <ContextMenu>
-                                        <MenuItem Header="勾选同作者全部作品" Click="TabletCheckSameAuthor_Click"/>
-                                        <MenuItem Header="复制导读提示词…" Click="TabletGuidePrompt_Click"/>
-                                        <MenuItem Header="复制混合翻译提示词…（生肉 + 人工汉化基底）" Click="TabletHybridPrompt_Click"/>
-                                        <Separator/>
-                                        <MenuItem Header="复制编号" Click="TabletCopyGid_Click"/>
-                                        <MenuItem Header="复制标题" Click="TabletCopyTitle_Click"/>
-                                        <MenuItem Header="复制「编号 标题」" Click="TabletCopyBoth_Click"/>
-                                        <MenuItem Header="复制文件位置" Click="TabletCopyLocation_Click"/>
-                                        <MenuItem Header="复制翻译提示词" Click="TabletRowPrompt_Click"/>
-                                        <Separator/>
-                                        <MenuItem Header="打开翻译文件夹" Click="TabletOpenWork_Click"/>
-                                        <MenuItem Header="打开作品文件夹" Click="TabletOpenItem_Click"/>
-                                    </ContextMenu>
-                                </DataGrid.ContextMenu>
                                 <DataGrid.Columns>
                                     <DataGridTemplateColumn Width="46" CanUserSort="False" CanUserResize="False">
                                         <DataGridTemplateColumn.Header>
@@ -703,7 +694,12 @@
                                     <DataGridTemplateColumn Header="封面" Width="82" CanUserSort="False">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <Image Source="{Binding Cover}" Width="68" Height="98" Stretch="Uniform" Margin="2" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                <Grid Margin="2">
+                                                    <Border Width="3" HorizontalAlignment="Left" Margin="0,2,0,2" CornerRadius="1.5"
+                                                            Background="#3890E8" Visibility="{Binding GroupBarVisibility}"
+                                                            ToolTip="{Binding GroupBadgeToolTip}"/>
+                                                    <Image Source="{Binding Cover}" Width="68" Height="98" Stretch="Uniform" Margin="4,0,0,0" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                </Grid>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
@@ -714,6 +710,11 @@
                                                 <StackPanel VerticalAlignment="Center" Margin="0,4">
                                                     <TextBlock Text="{Binding Gid}" TextWrapping="Wrap"/>
                                                     <TextBlock Text="{Binding PagesText}" Visibility="{Binding PagesVisibility}" Style="{StaticResource Muted}" Margin="0,2,0,0"/>
+                                                    <Border CornerRadius="3" Padding="5,1" Margin="0,4,0,0" HorizontalAlignment="Left"
+                                                            Background="#263890E8" BorderBrush="#663890E8" BorderThickness="1"
+                                                            Visibility="{Binding GroupBadgeVisibility}" ToolTip="{Binding GroupBadgeToolTip}">
+                                                        <TextBlock Text="{Binding GroupBadgeText}" FontSize="11" Foreground="#7DC4FF"/>
+                                                    </Border>
                                                 </StackPanel>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>

@@ -46,6 +46,7 @@ public sealed class TrayMenu
 	private static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
 
 	private static readonly IntPtr TopMost = new IntPtr(-1);
+	private const uint NoZOrder = 0x0004;
 	private const uint NoActivate = 0x0010;
 
 	private FluentWindow _window;
@@ -83,10 +84,10 @@ public sealed class TrayMenu
 	public bool IsOpen => _window != null && _window.IsVisible;
 
 	/// <summary>在鼠标位置打开菜单（像普通右键菜单一样）。</summary>
-	public void Show(IEnumerable<Entry> entries) => Show(entries, System.Windows.Forms.Cursor.Position);
+	public void Show(IEnumerable<Entry> entries, bool openDown = false, Window owner = null) => Show(entries, System.Windows.Forms.Cursor.Position, openDown, owner);
 
 	/// <summary>在给定的屏幕坐标（物理像素）旁打开菜单。</summary>
-	public void Show(IEnumerable<Entry> entries, System.Drawing.Point at)
+	public void Show(IEnumerable<Entry> entries, System.Drawing.Point at, bool openDown = false, Window owner = null)
 	{
 		Close();
 		// 顶端对齐：窗口比内容高时，列表仍保持自然高度
@@ -94,6 +95,7 @@ public sealed class TrayMenu
 		// Display 模式让文字对齐像素，和系统菜单一样清楚；默认的 Ideal 模式下小号中文发虚，亚克力背景上更明显（没有 ClearType）
 		TextOptions.SetTextFormattingMode(list, TextFormattingMode.Display);
 		TextOptions.SetTextHintingMode(list, TextHintingMode.Fixed);
+		bool owned = owner != null && owner.IsVisible;
 		var w = new FluentWindow
 		{
 			ExtendsContentIntoTitleBar = true,
@@ -104,7 +106,7 @@ public sealed class TrayMenu
 			SizeToContent = SizeToContent.WidthAndHeight,
 			ShowInTaskbar = false,
 			ShowActivated = true,
-			Topmost = true,
+			Topmost = !owned,
 			MinWidth = 0,
 			MinHeight = 0,
 			Width = double.NaN,
@@ -115,15 +117,46 @@ public sealed class TrayMenu
 			// 菜单比屏幕工作区还高时（低分辨率加高缩放）可以滚动，最下面的“退出”不会跑到屏幕外
 			Content = new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled },
 		};
+		if (owned)
+		{
+			w.Owner = owner;
+		}
+		bool closing = false;
+		void CloseSelf(bool restoreOwner)
+		{
+			if (closing)
+			{
+				return;
+			}
+			closing = true;
+			if (restoreOwner && owned && owner.IsVisible)
+			{
+				owner.Activate();
+			}
+			w.Owner = null;
+			try
+			{
+				w.Close();
+			}
+			catch (InvalidOperationException)
+			{
+			}
+		}
 		foreach (Entry e in entries)
 		{
-			list.Children.Add(e.Separator ? Separator() : Row(e, w));
+			list.Children.Add(e.Separator ? Separator() : Row(e, () => CloseSelf(restoreOwner: true)));
 		}
 
-		bool closing = false;
-		w.Deactivated += delegate { if (!closing) { closing = true; w.Close(); } };
+		// 失焦时不能在 WM_ACTIVATE 处理中同步 Close()，否则带 Owner 的子窗口销毁会把主窗口 Z 序压到后方应用下面
+		w.Deactivated += delegate
+		{
+			if (!closing)
+			{
+				w.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Send, new Action(() => CloseSelf(restoreOwner: false)));
+			}
+		};
 		w.Closing += delegate { closing = true; };
-		w.PreviewKeyDown += (s, k) => OnKey(w, list, k);
+		w.PreviewKeyDown += (s, k) => OnKey(() => CloseSelf(restoreOwner: true), list, k);
 		w.Closed += delegate { if (_window == w) _window = null; };
 		_window = w;
 		w.Show();
@@ -149,7 +182,7 @@ public sealed class TrayMenu
 			height = Math.Min(height, System.Windows.Forms.Screen.FromPoint(at).WorkingArea.Height);
 			if (first || r.Right - r.Left != width || r.Bottom - r.Top != height)
 			{
-				Place(handle, at, width, height);
+				Place(handle, at, width, height, openDown, topmost: !owned);
 			}
 		}
 		Fit(true);
@@ -160,12 +193,12 @@ public sealed class TrayMenu
 	}
 
 	/// <summary>键盘操作和系统菜单一样：方向键在命令间移动，回车 / 空格执行，Esc 关闭。</summary>
-	private static void OnKey(Window w, Panel list, KeyEventArgs k)
+	private static void OnKey(Action closeMenu, Panel list, KeyEventArgs k)
 	{
 		if (k.Key == Key.Escape)
 		{
 			k.Handled = true;
-			w.Close();
+			closeMenu();
 			return;
 		}
 		if (k.Key != Key.Down && k.Key != Key.Up && k.Key != Key.Home && k.Key != Key.End)
@@ -210,16 +243,18 @@ public sealed class TrayMenu
 		}
 	}
 
-	/// <summary>设置菜单大小并放在点击处的右上方，超出工作区时翻到另一边。</summary>
-	private static void Place(IntPtr handle, System.Drawing.Point at, int width, int height)
+	/// <summary>设置菜单大小并放在点击处的右上方（托盘）或右下方（窗口右键），超出工作区时翻到另一边。</summary>
+	private static void Place(IntPtr handle, System.Drawing.Point at, int width, int height, bool openDown, bool topmost)
 	{
 		System.Drawing.Rectangle area = System.Windows.Forms.Screen.FromPoint(at).WorkingArea;
 		height = Math.Min(height, area.Height);
 		int x = at.X + width <= area.Right ? at.X : at.X - width;
-		int y = at.Y - height >= area.Top ? at.Y - height : at.Y;
+		int y = openDown
+			? (at.Y + height <= area.Bottom ? at.Y : at.Y - height)
+			: (at.Y - height >= area.Top ? at.Y - height : at.Y);
 		x = Math.Max(area.Left, Math.Min(x, area.Right - width));
 		y = Math.Max(area.Top, Math.Min(y, area.Bottom - height));
-		SetWindowPos(handle, TopMost, x, y, width, height, NoActivate);
+		SetWindowPos(handle, topmost ? TopMost : IntPtr.Zero, x, y, width, height, topmost ? NoActivate : (NoActivate | NoZOrder));
 	}
 
 	private static UIElement Separator()
@@ -241,7 +276,7 @@ public sealed class TrayMenu
 		"<Trigger Property='IsEnabled' Value='False'><Setter TargetName='Bd' Property='Background' Value='Transparent'/></Trigger>" +
 		"</ControlTemplate.Triggers></ControlTemplate>"));
 
-	private static UIElement Row(Entry e, Window owner)
+	private static UIElement Row(Entry e, Action closeMenu)
 	{
 		var text = new System.Windows.Controls.TextBlock
 		{
@@ -280,7 +315,7 @@ public sealed class TrayMenu
 			Action click = e.Click;
 			row.Click += delegate
 			{
-				owner.Close();
+				closeMenu();
 				click();
 			};
 		}
@@ -293,6 +328,10 @@ public sealed class TrayMenu
 		_window = null;
 		try
 		{
+			if (w != null)
+			{
+				w.Owner = null;
+			}
 			w?.Close();
 		}
 		catch (InvalidOperationException)

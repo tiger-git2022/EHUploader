@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
@@ -585,6 +585,8 @@ public sealed class GuiSettings
 	/// <summary>平板收发：解压后用 manga-translator-ui 自动识别原文。</summary>
 	public bool TabletOcr { get; set; } = true;
 	public int TabletPort { get; set; } = 38765;
+	/// <summary>平板收发列表排序：true = 按传输时间倒序 + 同本聚合（默认），false = 纯按传输时间倒序。</summary>
+	public bool TabletGroupSame { get; set; } = true;
 	/// <summary>平板收发「复制提示词」的模板；空的用 TabletPrompt.DefaultTemplate。</summary>
 	public string TabletPrompt { get; set; }
 	/// <summary>平板收发「复制导读提示词」的模板；空的用 TabletPrompt.DefaultGuideTemplate。</summary>

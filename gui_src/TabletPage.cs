@@ -78,6 +78,17 @@ public sealed class TabletItem : INotifyPropertyChanged
 	public bool HasCbz { get; set; }
 	/// <summary>送回平板的次数（平板上的第几版）。</summary>
 	public int TakenCount { get; set; }
+	/// <summary>同本聚合信息（同一本多版本共享 GroupId，GroupSize &gt; 1 时为同本组）。</summary>
+	public string GroupId { get; set; } = "";
+	public int GroupSize { get; set; } = 1;
+	public int GroupIndex { get; set; }
+	/// <summary>当前是否处于「同本聚合」显示模式（纯按传输顺序时关闭同本视觉标记）。</summary>
+	public bool GroupDisplayActive { get; set; } = true;
+	public bool IsInMultiGroup => GroupDisplayActive && GroupSize > 1;
+	public Visibility GroupBarVisibility => IsInMultiGroup ? Visibility.Visible : Visibility.Collapsed;
+	public Visibility GroupBadgeVisibility => IsInMultiGroup ? Visibility.Visible : Visibility.Collapsed;
+	public string GroupBadgeText => IsInMultiGroup ? $"同本 {GroupIndex + 1}/{GroupSize}" : "";
+	public string GroupBadgeToolTip => IsInMultiGroup ? $"同一本漫画共有 {GroupSize} 个版本（当前第 {GroupIndex + 1} 个，右键可一键勾选同本全部版本）" : null;
 	public bool HasAnyFile => HasWork || HasCbz;
 	public string LocalFilesText => (HasWork, HasCbz) switch
 	{
@@ -145,7 +156,13 @@ public sealed class TabletItem : INotifyPropertyChanged
 		Message = src.Message;
 		Pages = src.Pages;
 		Translated = src.Translated;
+		Received = src.Received;
+		Updated = src.Updated;
 		TakenCount = src.TakenCount;
+		GroupId = src.GroupId;
+		GroupSize = src.GroupSize;
+		GroupIndex = src.GroupIndex;
+		GroupDisplayActive = src.GroupDisplayActive;
 		// 空名字表示所有属性都可能变了；Cover 不动，封面另外读
 		PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
 	}
@@ -165,6 +182,9 @@ public sealed class TabletItem : INotifyPropertyChanged
 		HasWork = Json.Bool(d, "has_work"),
 		HasCbz = Json.Bool(d, "has_cbz"),
 		TakenCount = (int)Json.Num(d, "taken_count"),
+		GroupId = Json.Str(d, "group_id"),
+		GroupSize = Math.Max(1, (int)Json.Num(d, "group_size")),
+		GroupIndex = (int)Json.Num(d, "group_index"),
 	};
 }
 
@@ -174,6 +194,7 @@ public partial class MainWindow
 	private readonly ObservableCollection<TabletItem> _tablet = new ObservableCollection<TabletItem>();
 	private ICollectionView _tabletView;
 	private readonly DispatcherTimer _tabletPoll = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+	private readonly TrayMenu _tabletContextMenu = new TrayMenu();
 	private static readonly HttpClient TabletHttp = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(10) };
 	private Backend _tabletBackend;
 	private DateTime _tabletStarted;
@@ -182,6 +203,9 @@ public partial class MainWindow
 	private string _tabletError;
 	private bool _tabletBalloon;
 	private bool _tabletStopping;
+	private bool _tabletSortInit;
+	/// <summary>最近一次后端推送的原始聚合顺序，切换排序模式时可即时重排无需等下一次轮询。</summary>
+	private List<Dictionary<string, object>> _tabletLastRows;
 	/// <summary>封面缩略图按编号缓存；读不到的记下时间，过一会儿再试（可能还没解压）。</summary>
 	private static readonly Dictionary<long, ImageSource> TabletCovers = new Dictionary<long, ImageSource>();
 	private static readonly Dictionary<long, DateTime> TabletCoverMissed = new Dictionary<long, DateTime>();
@@ -199,6 +223,12 @@ public partial class MainWindow
 		TabletGrid.ItemsSource = _tabletView;
 		TabletEnabled.IsChecked = _gs.TabletEnabled;
 		TabletOcr.IsChecked = _gs.TabletOcr;
+		_tabletSortInit = true;
+		if (TabletSortMode != null)
+		{
+			TabletSortMode.SelectedIndex = _gs.TabletGroupSame ? 0 : 1;
+		}
+		_tabletSortInit = false;
 		_tabletPoll.Tick += delegate
 		{
 			if (_page == 5 && IsVisible)
@@ -221,7 +251,7 @@ public partial class MainWindow
 				TabletRefresh();
 			}
 		};
-		Closed += delegate { StopTablet(); };
+		Closed += delegate { _tabletContextMenu.Close(); StopTablet(); };
 		if (_gs.TabletEnabled)
 		{
 			StartTablet();
@@ -348,12 +378,20 @@ public partial class MainWindow
 	/// </summary>
 	private void SetTabletItems(IEnumerable<Dictionary<string, object>> rows)
 	{
+		List<Dictionary<string, object>> rowList = rows as List<Dictionary<string, object>> ?? rows.ToList();
+		_tabletLastRows = rowList;
+		bool groupMode = _gs.TabletGroupSame;
 		List<TabletItem> fresh = new List<TabletItem>();
-		foreach (Dictionary<string, object> d in rows)
+		foreach (Dictionary<string, object> d in rowList)
 		{
 			TabletItem item = TabletItem.FromJson(d);
 			item.Location = Path.Combine(_gs.Root ?? "", item.Folder ?? "", item.Gid.ToString());
+			item.GroupDisplayActive = groupMode;
 			fresh.Add(item);
+		}
+		if (!groupMode)
+		{
+			fresh = fresh.OrderByDescending(i => i.Received ?? "", StringComparer.Ordinal).ToList();
 		}
 		HashSet<long> keep = new HashSet<long>(fresh.Select(i => i.Gid));
 		for (int i = _tablet.Count - 1; i >= 0; i--)
@@ -537,6 +575,27 @@ public partial class MainWindow
 		UpdateTabletFilterInfo();
 	}
 
+	private void TabletSortMode_Changed(object sender, SelectionChangedEventArgs e)
+	{
+		if (_tabletSortInit || !_ready || _gs == null || TabletSortMode == null)
+		{
+			return;
+		}
+		bool groupMode = TabletSortMode.SelectedIndex == 0;
+		if (_gs.TabletGroupSame != groupMode)
+		{
+			_gs.TabletGroupSame = groupMode;
+			SaveGui();
+		}
+		if (_tabletLastRows != null)
+		{
+			SetTabletItems(_tabletLastRows);
+		}
+		FooterStatus.Text = groupMode
+			? "已切换为「同本聚合排序」（按每组最新传输时间倒序，同本生肉与汉化放一起）"
+			: "已切换为「纯按传输顺序」（严格按接收时间倒序）";
+	}
+
 	private void TabletCheck_Click(object sender, RoutedEventArgs e)
 	{
 		if (TabletStateFilter?.SelectedIndex == 5)
@@ -600,6 +659,107 @@ public partial class MainWindow
 		}
 		UpdateTabletFilterInfo();
 		FooterStatus.Text = $"已勾选 {author} 的 {count} 本作品";
+	}
+
+	private void TabletCheckSameGroup_Click(object sender, RoutedEventArgs e)
+	{
+		if (TabletRowOf(sender) is not TabletItem item)
+		{
+			return;
+		}
+		CheckSameGroupForItem(item);
+	}
+
+	private void CheckSameGroupForItem(TabletItem item)
+	{
+		if (item == null)
+		{
+			return;
+		}
+		if (string.IsNullOrEmpty(item.GroupId) || item.GroupSize <= 1)
+		{
+			item.Checked = true;
+			UpdateTabletFilterInfo();
+			FooterStatus.Text = "这本漫画当前没有其他同本版本，已勾选本条";
+			return;
+		}
+		int count = 0;
+		foreach (TabletItem it in VisibleTabletItems())
+		{
+			if (string.Equals(it.GroupId, item.GroupId, StringComparison.Ordinal))
+			{
+				it.Checked = true;
+				count++;
+			}
+		}
+		UpdateTabletFilterInfo();
+		FooterStatus.Text = $"已勾选同一本漫画的 {count} 个版本";
+	}
+
+	private static DataGridRow FindTabletRow(DependencyObject source)
+	{
+		DependencyObject cur = source;
+		while (cur != null)
+		{
+			if (cur is DataGridRow row)
+			{
+				return row;
+			}
+			DependencyObject parent = cur is Visual || cur is System.Windows.Media.Media3D.Visual3D
+				? VisualTreeHelper.GetParent(cur)
+				: null;
+			cur = parent ?? LogicalTreeHelper.GetParent(cur);
+		}
+		return null;
+	}
+
+	private void TabletGrid_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+	{
+		DataGridRow row = FindTabletRow(e.OriginalSource as DependencyObject);
+		if (row?.Item is TabletItem item)
+		{
+			if (!row.IsSelected || TabletGrid.SelectedItems.Count != 1)
+			{
+				TabletGrid.SelectedItems.Clear();
+				row.IsSelected = true;
+			}
+			TabletGrid.CurrentItem = item;
+		}
+	}
+
+	private void TabletGrid_PreviewMouseRightButtonUp(object sender, MouseButtonEventArgs e)
+	{
+		DependencyObject hit = TabletGrid.InputHitTest(e.GetPosition(TabletGrid)) as DependencyObject ?? e.OriginalSource as DependencyObject;
+		DataGridRow row = FindTabletRow(hit);
+		if (row?.Item is not TabletItem item)
+		{
+			return;
+		}
+		e.Handled = true;
+		System.Drawing.Point at = System.Windows.Forms.Cursor.Position;
+		Dispatcher.BeginInvoke(DispatcherPriority.Input, (Action)(() => ShowTabletContextMenu(item, at)));
+	}
+
+	/// <summary>平板列表右键菜单：亚克力主题（随深浅色同步），所有操作直接作用于右键点击的那一本，忽略左侧勾选状态。</summary>
+	private void ShowTabletContextMenu(TabletItem item, System.Drawing.Point at)
+	{
+		if (item == null)
+		{
+			return;
+		}
+		var entries = new List<TrayMenu.Entry>
+		{
+			new TrayMenu.Entry { Text = "勾选同本全部版本", Icon = Wpf.Ui.Controls.SymbolRegular.CheckboxChecked24, Click = () => CheckSameGroupForItem(item) },
+			new TrayMenu.Entry { Separator = true },
+			new TrayMenu.Entry { Text = "复制编号", Icon = Wpf.Ui.Controls.SymbolRegular.NumberSymbol24, Click = () => CopyTabletText(item.Gid.ToString(), "编号 " + item.Gid) },
+			new TrayMenu.Entry { Text = "复制标题", Icon = Wpf.Ui.Controls.SymbolRegular.TextAlignLeft24, Click = () => CopyTabletText(item.Title ?? "", "标题") },
+			new TrayMenu.Entry { Text = "复制「编号 标题」", Icon = Wpf.Ui.Controls.SymbolRegular.DocumentCopy24, Click = () => CopyTabletText($"{item.Gid} {item.Title}", "编号和标题") },
+			new TrayMenu.Entry { Text = "复制文件位置", Icon = Wpf.Ui.Controls.SymbolRegular.FolderLink24, Click = () => CopyTabletText(item.Location ?? "", "文件位置") },
+			new TrayMenu.Entry { Separator = true },
+			new TrayMenu.Entry { Text = "打开翻译文件夹", Icon = Wpf.Ui.Controls.SymbolRegular.FolderOpen24, Click = () => OpenTabletPath(Path.Combine(_gs.Root, item.Folder, item.Gid.ToString())) },
+			new TrayMenu.Entry { Text = "打开作品文件夹", Icon = Wpf.Ui.Controls.SymbolRegular.Folder24, Click = () => OpenTabletPath(Path.Combine(_gs.Root, item.Folder, item.Dir)) },
+		};
+		_tabletContextMenu.Show(entries, at, openDown: true, owner: this);
 	}
 
 	/// <summary>封面优先用解压出的第一页（自然排序），原图目录不在时回退读取 cbz 里的第一页，在后台读成小图。</summary>

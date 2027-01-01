@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -42,9 +42,55 @@ public sealed class Backend
 
 	public static string Quote(string arg) => "\"" + arg.Replace("\"", "\\\"") + "\"";
 
+	private static readonly object EnvLock = new object();
+
+	/// <summary>
+	/// .NET Framework 4.8 的 ProcessStartInfo.EnvironmentVariables 是大小写不敏感字典；
+	/// 若父进程环境块里同时存在大小写不同但同名变量（如 NO_PROXY 与 no_proxy），访问它会直接抛 ArgumentException。
+	/// 启动子进程前先将当前进程环境块中的大小写重复键合并为单个键。
+	/// </summary>
+	private static void SanitizeProcessEnvironment()
+	{
+		lock (EnvLock)
+		{
+			System.Collections.IDictionary env = Environment.GetEnvironmentVariables();
+			Dictionary<string, List<KeyValuePair<string, string>>> groups = new Dictionary<string, List<KeyValuePair<string, string>>>(StringComparer.OrdinalIgnoreCase);
+			foreach (System.Collections.DictionaryEntry entry in env)
+			{
+				if (entry.Key is not string k || string.IsNullOrEmpty(k))
+				{
+					continue;
+				}
+				if (!groups.TryGetValue(k, out List<KeyValuePair<string, string>> list))
+				{
+					list = new List<KeyValuePair<string, string>>();
+					groups[k] = list;
+				}
+				list.Add(new KeyValuePair<string, string>(k, entry.Value?.ToString() ?? ""));
+			}
+			foreach (List<KeyValuePair<string, string>> list in groups.Values)
+			{
+				if (list.Count <= 1)
+				{
+					continue;
+				}
+				KeyValuePair<string, string> keep = list[0];
+				foreach (KeyValuePair<string, string> item in list)
+				{
+					Environment.SetEnvironmentVariable(item.Key, null);
+				}
+				if (!string.IsNullOrEmpty(keep.Value))
+				{
+					Environment.SetEnvironmentVariable(keep.Key, keep.Value);
+				}
+			}
+		}
+	}
+
 	/// <summary>Starts the script; callbacks arrive on a background thread.</summary>
 	public void Start(IEnumerable<string> args, Action<Dictionary<string, object>> onEvent, Action<string> onLog, Action<int> onExit)
 	{
+		SanitizeProcessEnvironment();
 		ProcessStartInfo psi = new ProcessStartInfo
 		{
 			FileName = Python,
